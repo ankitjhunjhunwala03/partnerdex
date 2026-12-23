@@ -410,6 +410,8 @@ const CUSTOMERS: PageSpec = {
   blurb: 'Every merchant, what they run today, and everything that has happened to them.',
   kind: 'customers',
   cards: [],
+  // The app chosen on another page narrows this list too, so it has to be visible here.
+  filters: ['org', 'app'],
 };
 
 const REVIEWS: PageSpec = {
@@ -480,8 +482,7 @@ const SEGMENTS: PageSpec = {
   blurb: 'Who installed, who left and who paid, by source, keyword and Shopify plan.',
   kind: 'segments',
   cards: [],
-  // No range: the page always reads the last 24 hours, 7 days and 30 days side by side.
-  filters: ['org', 'app'],
+  filters: ['org', 'app', 'range'],
 };
 
 const LISTINGS: PageSpec = {

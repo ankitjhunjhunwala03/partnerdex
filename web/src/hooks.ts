@@ -6,7 +6,7 @@
  * that a list added tomorrow gets the behaviour rather than the copy.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
 
 /** Waits for the typing to stop before asking the server. */
 export function useDebounced<T>(value: T, delay: number): T {
@@ -40,4 +40,29 @@ export function useResetOnChange(key: string, reset: () => void): void {
     setSeen(key);
     reset();
   }
+}
+
+/**
+ * State that outlives its component for as long as the tab is open.
+ *
+ * Opening a store from a list and coming back unmounts the list, as does a
+ * reload after a deploy; neither is a reason to lose the filters. Stored values
+ * are merged over `initial`, so one saved by an older build still has every field.
+ */
+export function useSessionState<T extends object>(key: string, initial: T): [T, Dispatch<SetStateAction<T>>] {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      return { ...initial, ...(JSON.parse(window.sessionStorage.getItem(key) ?? '{}') as Partial<T>) };
+    } catch {
+      return initial;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      // Storage can be full or blocked; the page works without it.
+    }
+  }, [key, value]);
+  return [value, setValue];
 }

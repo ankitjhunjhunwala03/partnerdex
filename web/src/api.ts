@@ -273,10 +273,14 @@ export interface CustomerSummary {
   lifetimeNet: number;
   firstSeenAt: string | null;
   lastEventAt: string | null;
+  /** The store's own Shopify plan, not its plan on an app. */
+  shopifyPlan: string | null;
 }
 
 export interface CustomerListResult {
   customers: CustomerSummary[];
+  /** The Shopify plans there are to filter by; empty until any are known. */
+  shopifyPlans: string[];
   total: number;
   limit: number;
   offset: number;
@@ -329,6 +333,7 @@ export interface CustomerDetail {
   lifetimeGross: number;
   lifetimeNet: number;
   paymentCount: number;
+  shopifyPlan: string | null;
   firstSeenAt: string | null;
   lastEventAt: string | null;
   subscriptions: CustomerSubscription[];
@@ -364,6 +369,9 @@ export const fetchCustomers = (options: {
   offset?: number;
   appId?: string;
   orgId?: string;
+  statuses?: string[];
+  /** Plan names, or 'none' for stores whose plan is not known. */
+  shopifyPlans?: string[];
 }): Promise<CustomerListResult> => {
   const params = new URLSearchParams();
   if (options.orgId) params.set('orgId', options.orgId);
@@ -372,6 +380,8 @@ export const fetchCustomers = (options: {
   if (options.limit) params.set('limit', String(options.limit));
   if (options.offset) params.set('offset', String(options.offset));
   if (options.appId) params.set('appIds', options.appId);
+  for (const status of options.statuses ?? []) params.append('status', status);
+  for (const plan of options.shopifyPlans ?? []) params.append('shopifyPlan', plan);
   return getJson<CustomerListResult>(`/api/customers?${params.toString()}`);
 };
 
@@ -741,7 +751,6 @@ export const fetchFunnel = (options: {
 
 export type SegmentDimension = 'source' | 'keyword' | 'plan';
 export type SegmentMeasure = 'installs' | 'uninstalls' | 'sameDay' | 'converted';
-export type SegmentWindow = '24h' | '7d' | '30d';
 export type SegmentCounts = Record<SegmentMeasure, number>;
 
 export interface SegmentRow {
@@ -750,19 +759,20 @@ export interface SegmentRow {
   detail: string | null;
   /** False for installs with no answer for this dimension. */
   known: boolean;
-  windows: Record<SegmentWindow, SegmentCounts>;
+  counts: SegmentCounts;
   /** The same counts split by Shopify plan, by plan key. Plans with none are left out. */
-  plans: Record<string, Record<SegmentWindow, SegmentCounts>>;
+  plans: Record<string, SegmentCounts>;
 }
 
 export type SegmentPlan = Omit<SegmentRow, 'plans'>;
 
 export interface SegmentReport {
   dimension: SegmentDimension;
-  asOf: string;
-  windows: Array<{ key: SegmentWindow; label: string }>;
+  /** The instants the range came to; a store list is asked for with the same two. */
+  start: string;
+  end: string;
   rows: SegmentRow[];
-  totals: Record<SegmentWindow, SegmentCounts>;
+  totals: SegmentCounts;
   /** The plans rows are split by, in display order, each with its totals. */
   plans: SegmentPlan[];
   /** The moment the newest imported plan file describes; null before the first. */
@@ -784,18 +794,28 @@ export interface SegmentCustomer {
   plan: string | null;
 }
 
-const segmentParams = (options: { appId?: string; orgId?: string; dimension: SegmentDimension }) => {
-  const params = new URLSearchParams({ dimension: options.dimension });
+interface SegmentScope {
+  appId?: string;
+  orgId?: string;
+  dimension: SegmentDimension;
+  period: string;
+  start?: string;
+  end?: string;
+}
+
+const segmentParams = (options: SegmentScope) => {
+  const params = new URLSearchParams({ dimension: options.dimension, period: options.period });
+  if (options.period === 'custom') {
+    if (options.start) params.set('start', options.start);
+    if (options.end) params.set('end', options.end);
+  }
   if (options.appId) params.set('appIds', options.appId);
   if (options.orgId) params.set('orgId', options.orgId);
   return params;
 };
 
-export const fetchSegments = (options: {
-  appId?: string;
-  orgId?: string;
-  dimension: SegmentDimension;
-}): Promise<SegmentReport> => getJson<SegmentReport>(`/api/segments?${segmentParams(options).toString()}`);
+export const fetchSegments = (options: SegmentScope): Promise<SegmentReport> =>
+  getJson<SegmentReport>(`/api/segments?${segmentParams(options).toString()}`);
 
 /** The API one app serves its stores' plans on. The secret never comes back. */
 export interface PlanSource {
@@ -823,22 +843,17 @@ export const removePlanSource = (appId: string): Promise<void> =>
 export const importShopPlans = (file: File): Promise<{ stores: number; matched: number; asOf: string }> =>
   request('/api/segments/plans', { method: 'POST', headers: { 'content-type': 'text/csv' }, body: file });
 
-export const fetchSegmentCustomers = (options: {
-  appId?: string;
-  orgId?: string;
-  dimension: SegmentDimension;
-  measure: SegmentMeasure;
-  window: SegmentWindow;
-  /** A row's key; omitted for the whole column. */
-  segment?: string;
-  /** A plan's key; omitted for every plan. */
-  plan?: string;
-  asOf: string;
-}): Promise<{ customers: SegmentCustomer[] }> => {
-  const params = segmentParams(options);
+export const fetchSegmentCustomers = (
+  options: Omit<SegmentScope, 'period'> & {
+    measure: SegmentMeasure;
+    /** A row's key; omitted for every row. */
+    segment?: string;
+    /** A plan's key; omitted for every plan. */
+    plan?: string;
+  },
+): Promise<{ customers: SegmentCustomer[] }> => {
+  const params = segmentParams({ ...options, period: 'custom' });
   params.set('measure', options.measure);
-  params.set('window', options.window);
-  params.set('asOf', options.asOf);
   if (options.segment) params.set('segment', options.segment);
   if (options.plan) params.set('plan', options.plan);
   return getJson<{ customers: SegmentCustomer[] }>(`/api/segments/customers?${params.toString()}`);

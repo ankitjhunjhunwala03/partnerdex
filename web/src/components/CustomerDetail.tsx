@@ -626,6 +626,7 @@ export function CustomerDetail({
               {detail.domain}
             </a>
           ) : null}
+          {detail.shopifyPlan ? <p className="customer-shopify-plan">Shopify plan: {detail.shopifyPlan}</p> : null}
         </div>
       </div>
 

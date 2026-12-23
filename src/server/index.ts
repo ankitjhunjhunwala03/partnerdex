@@ -296,8 +296,8 @@ export function createApp(): express.Express {
 
   /**
    * Installs, uninstalls and conversions by segment, and the stores behind any
-   * one figure. `asOf` on the second is the report's own, so the list is cut at
-   * the instant the count was.
+   * one figure. The second is asked for the report's own `start` and `end`, so
+   * the list is cut at the instant the count was.
    */
   const segmentQuery = (request: express.Request): RawSegmentQuery => {
     const pick = (name: string): string | undefined => {
@@ -307,10 +307,11 @@ export function createApp(): express.Express {
     return {
       dimension: pick('dimension'),
       measure: pick('measure'),
-      window: pick('window'),
       segment: pick('segment'),
       plan: pick('plan'),
-      asOf: pick('asOf'),
+      period: pick('period'),
+      start: pick('start'),
+      end: pick('end'),
       appIds: pick('appIds') || orgScope(orgOf(request)).join(','),
     };
   };
@@ -531,11 +532,16 @@ export function createApp(): express.Express {
         const value = request.query[name];
         return typeof value === 'string' ? value : undefined;
       };
+      /** A filter with several values is sent once per value. */
+      const pickAll = (name: string): string[] =>
+        [request.query[name]].flat().filter((value): value is string => typeof value === 'string' && value !== '');
       const appIds = pick('appIds');
       const limit = Number(pick('limit'));
       const offset = Number(pick('offset'));
       response.json(
         listCustomers({
+          statuses: pickAll('status'),
+          shopifyPlans: pickAll('shopifyPlan'),
           search: pick('q') ?? '',
           sort: (pick('sort') ?? 'mrr') as CustomerSort,
           limit: Number.isFinite(limit) ? limit : undefined,

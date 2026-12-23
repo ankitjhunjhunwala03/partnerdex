@@ -6,6 +6,7 @@ import {
 } from '../../bigquery/acquisition.js';
 import { getDb, type Db } from '../../db/index.js';
 import {
+  comparePlans,
   DEVELOPMENT_PLAN,
   INACTIVE_PLAN,
   OTHER_PLAN,
@@ -14,9 +15,10 @@ import {
   TRIAL_PLAN,
 } from '../../merchants/shopPlans.js';
 import { resolveScopedAppIds } from '../../sync/index.js';
-import { normalizeAppId } from '../../config.js';
+import { getConfig, normalizeAppId } from '../../config.js';
 import { cacheKey, readCache, writeCache } from '../cache.js';
 import { MetricRequestError } from '../context.js';
+import { resolveWindow } from '../time.js';
 
 /**
  * Who installed, who left, and who paid, split by where they came from, what
@@ -26,21 +28,20 @@ import { MetricRequestError } from '../context.js';
  * the list it opens cannot disagree.
  */
 
-export const SEGMENT_WINDOWS = [
-  { key: '24h', label: 'Last 24 hours', hours: 24 },
-  { key: '7d', label: 'Last 7 days', hours: 7 * 24 },
-  { key: '30d', label: 'Last 30 days', hours: 30 * 24 },
-] as const;
-export type SegmentWindow = (typeof SEGMENT_WINDOWS)[number]['key'];
+/** ISO instants: `start` is in the range, `end` is the first moment after it. */
+export interface SegmentRange {
+  start: string;
+  end: string;
+}
 
 export const SEGMENT_DIMENSIONS = ['source', 'keyword', 'plan'] as const;
 export type SegmentDimension = (typeof SEGMENT_DIMENSIONS)[number];
 
 /**
- *   installs    stores that installed in the window, once each
- *   uninstalls  stores that uninstalled in the window, whenever they installed
+ *   installs    stores that installed in the range, once each
+ *   uninstalls  stores that uninstalled in the range, whenever they installed
  *   sameDay     of those, the ones that left within 24 hours of installing
- *   converted   of the window's installs, the stores that have paid since
+ *   converted   of the range's installs, the stores that have paid since
  */
 export const SEGMENT_MEASURES = ['installs', 'uninstalls', 'sameDay', 'converted'] as const;
 export type SegmentMeasure = (typeof SEGMENT_MEASURES)[number];
@@ -52,19 +53,17 @@ export interface SegmentRow {
   detail: string | null;
   /** False for the remainder: installs with no answer for this dimension. */
   known: boolean;
-  windows: Record<SegmentWindow, SegmentCounts>;
+  counts: SegmentCounts;
   /** The same counts split by the stores' Shopify plan, by plan key. Plans with none are left out. */
-  plans: Record<string, Record<SegmentWindow, SegmentCounts>>;
+  plans: Record<string, SegmentCounts>;
 }
 
-export interface SegmentReport {
+export interface SegmentReport extends SegmentRange {
   dimension: SegmentDimension;
-  asOf: string;
-  windows: Array<{ key: SegmentWindow; label: string }>;
   rows: SegmentRow[];
-  totals: Record<SegmentWindow, SegmentCounts>;
+  totals: SegmentCounts;
   /** Every plan the rows are split by, in the order to show them, with its own totals. */
-  plans: Array<Segment & { windows: Record<SegmentWindow, SegmentCounts> }>;
+  plans: Array<Segment & { counts: SegmentCounts }>;
   /** The moment the newest imported plan file describes; null before the first. */
   plansAsOf: string | null;
 }
@@ -136,24 +135,6 @@ const PLAN_DETAIL: Record<string, string> = {
   [TRIAL_PLAN]: 'On Shopify’s own free trial.',
   [OTHER_PLAN]: 'Starter, nonprofit, Shopify staff and custom plans.',
 };
-
-/** Smallest plan first, then what is not a paid plan. A name not listed follows them. */
-const PLAN_ORDER = [
-  'Basic',
-  'Grow',
-  'Advanced',
-  'Plus',
-  TRIAL_PLAN,
-  DEVELOPMENT_PLAN,
-  INACTIVE_PLAN,
-  OTHER_PLAN,
-];
-
-function planRank(plan: Segment): number {
-  if (!plan.known) return PLAN_ORDER.length + 1;
-  const at = PLAN_ORDER.indexOf(plan.label);
-  return at === -1 ? PLAN_ORDER.length : at;
-}
 
 function planSegment(plan: string | undefined): Segment {
   if (!plan) return UNKNOWN_PLAN;
@@ -235,10 +216,7 @@ interface StoreRecord {
   paying: boolean;
 }
 
-function loadRecords(db: Db, appIds: string[], now: Date): StoreRecord[] {
-  const widest = Math.max(...SEGMENT_WINDOWS.map((window) => window.hours));
-  const from = new Date(now.getTime() - widest * HOUR_MS).toISOString();
-
+function loadRecords(db: Db, appIds: string[], { start, end }: SegmentRange): StoreRecord[] {
   // A store closing also ends a span, and nobody chose to uninstall, so the
   // event that ended it is checked.
   const spans = db
@@ -255,11 +233,11 @@ function loadRecords(db: Db, appIds: string[], now: Date): StoreRecord[] {
          FROM install_intervals i
         WHERE i.app_id IN (SELECT value FROM json_each(@apps))
           AND i.shop_id <> ''
-          AND i.started_at < @now
-          AND (i.started_at >= @from OR (i.ended_at >= @from AND i.ended_at < @now))
+          AND i.started_at < @end
+          AND (i.started_at >= @start OR (i.ended_at >= @start AND i.ended_at < @end))
         ORDER BY i.started_at`,
     )
-    .all({ apps: JSON.stringify(appIds), from, now: now.toISOString() }) as SpanRow[];
+    .all({ apps: JSON.stringify(appIds), start, end }) as SpanRow[];
 
   const coverage = new Map<string, Coverage>();
   for (const row of db
@@ -271,7 +249,7 @@ function loadRecords(db: Db, appIds: string[], now: Date): StoreRecord[] {
     coverage.set(row.app_id, row);
   }
 
-  const outcomes = shopOutcomes(db, [...new Set(spans.map((row) => `${row.app_id} ${row.shop_id}`))], now);
+  const outcomes = shopOutcomes(db, [...new Set(spans.map((row) => `${row.app_id} ${row.shop_id}`))], new Date(end));
 
   const plans = shopPlansById(db);
   const placedAt = new Map<string, PlacedInstall>();
@@ -299,25 +277,21 @@ function loadRecords(db: Db, appIds: string[], now: Date): StoreRecord[] {
   });
 }
 
-/** The records one figure counts: one per store and app, the first in the window. */
+/** The records one figure counts: one per store and app, the first in the range. */
 function recordsFor(
   records: StoreRecord[],
   measure: SegmentMeasure,
-  window: SegmentWindow,
-  now: Date,
+  { start, end }: SegmentRange,
 ): StoreRecord[] {
-  const hours = SEGMENT_WINDOWS.find((entry) => entry.key === window)!.hours;
-  const from = new Date(now.getTime() - hours * HOUR_MS).toISOString();
-  const to = now.toISOString();
   const unique = new Map<string, StoreRecord>();
 
   for (const record of records) {
     const { row } = record;
     let included: boolean;
     if (measure === 'installs' || measure === 'converted') {
-      included = row.started_by === 'installed' && row.started_at >= from && row.started_at < to;
+      included = row.started_by === 'installed' && row.started_at >= start && row.started_at < end;
     } else {
-      included = row.uninstalled === 1 && row.ended_at! >= from && row.ended_at! < to;
+      included = row.uninstalled === 1 && row.ended_at! >= start && row.ended_at! < end;
       if (measure === 'sameDay') {
         included &&=
           row.started_by === 'installed' &&
@@ -338,58 +312,52 @@ function noCounts(): SegmentCounts {
   return { installs: 0, uninstalls: 0, sameDay: 0, converted: 0 };
 }
 
-function perWindow<T>(make: () => T): Record<SegmentWindow, T> {
-  return { '24h': make(), '7d': make(), '30d': make() };
-}
-
 export function buildSegments(
   db: Db,
   appIds: string[],
   dimension: SegmentDimension,
-  now: Date,
+  range: SegmentRange,
 ): SegmentReport {
-  const records = loadRecords(db, appIds, now);
+  const records = loadRecords(db, appIds, range);
   const rows = new Map<string, SegmentRow>();
   const plans = new Map<string, SegmentReport['plans'][number]>();
-  const totals = perWindow(noCounts);
+  const totals = noCounts();
 
-  for (const { key: window } of SEGMENT_WINDOWS) {
-    for (const measure of SEGMENT_MEASURES) {
-      for (const record of recordsFor(records, measure, window, now)) {
-        const segment = record.segments[dimension];
-        let row = rows.get(segment.key);
-        if (!row) {
-          row = { ...segment, windows: perWindow(noCounts), plans: {} };
-          rows.set(segment.key, row);
-        }
-        const planOf = record.segments.plan;
-        let plan = plans.get(planOf.key);
-        if (!plan) {
-          plan = { ...planOf, windows: perWindow(noCounts) };
-          plans.set(planOf.key, plan);
-        }
-        (row.plans[planOf.key] ??= perWindow(noCounts))[window][measure] += 1;
-        plan.windows[window][measure] += 1;
-        row.windows[window][measure] += 1;
-        totals[window][measure] += 1;
+  for (const measure of SEGMENT_MEASURES) {
+    for (const record of recordsFor(records, measure, range)) {
+      const segment = record.segments[dimension];
+      let row = rows.get(segment.key);
+      if (!row) {
+        row = { ...segment, counts: noCounts(), plans: {} };
+        rows.set(segment.key, row);
       }
+      const planOf = record.segments.plan;
+      let plan = plans.get(planOf.key);
+      if (!plan) {
+        plan = { ...planOf, counts: noCounts() };
+        plans.set(planOf.key, plan);
+      }
+      (row.plans[planOf.key] ??= noCounts())[measure] += 1;
+      plan.counts[measure] += 1;
+      row.counts[measure] += 1;
+      totals[measure] += 1;
     }
   }
 
   return {
     dimension,
-    asOf: now.toISOString(),
-    windows: SEGMENT_WINDOWS.map(({ key, label }) => ({ key, label })),
+    start: range.start,
+    end: range.end,
     // The remainder last whatever its size: it is not a segment to compare.
     rows: [...rows.values()].sort(
       (a, b) =>
         Number(b.known) - Number(a.known) ||
-        b.windows['30d'].installs - a.windows['30d'].installs ||
-        b.windows['30d'].uninstalls - a.windows['30d'].uninstalls ||
+        b.counts.installs - a.counts.installs ||
+        b.counts.uninstalls - a.counts.uninstalls ||
         a.label.localeCompare(b.label),
     ),
     totals,
-    plans: [...plans.values()].sort((a, b) => planRank(a) - planRank(b) || a.label.localeCompare(b.label)),
+    plans: [...plans.values()].sort((a, b) => Number(b.known) - Number(a.known) || comparePlans(a.label, b.label)),
     plansAsOf: shopPlansAsOf(db),
   };
 }
@@ -397,7 +365,6 @@ export function buildSegments(
 export interface SegmentCustomerQuery {
   dimension: SegmentDimension;
   measure: SegmentMeasure;
-  window: SegmentWindow;
   /** A row's key, or undefined for every store in the measure. */
   segment?: string;
   /** A plan's key, to list only the row's stores on that Shopify plan. */
@@ -408,9 +375,9 @@ export function segmentCustomers(
   db: Db,
   appIds: string[],
   query: SegmentCustomerQuery,
-  now: Date,
+  range: SegmentRange,
 ): SegmentCustomer[] {
-  const chosen = recordsFor(loadRecords(db, appIds, now), query.measure, query.window, now).filter(
+  const chosen = recordsFor(loadRecords(db, appIds, range), query.measure, range).filter(
     ({ segments }) =>
       (query.segment === undefined || segments[query.dimension].key === query.segment) &&
       (query.plan === undefined || segments.plan.key === query.plan),
@@ -448,12 +415,13 @@ export function segmentCustomers(
 export interface RawSegmentQuery {
   dimension?: string;
   measure?: string;
-  window?: string;
   segment?: string;
   plan?: string;
   appIds?: string;
-  /** The report's own `asOf`, so a list is cut at the instant its figure was. */
-  asOf?: string;
+  period?: string;
+  /** For a list, the report's own `start` and `end`, so it is cut where its figure was. */
+  start?: string;
+  end?: string;
 }
 
 function oneOf<T extends string>(name: string, raw: string | undefined, allowed: readonly T[], fallback: T): T {
@@ -476,22 +444,42 @@ function scopeOf(db: Db, raw: string | undefined): string[] {
   return asked;
 }
 
+function rangeOf(query: RawSegmentQuery, now: Date): SegmentRange {
+  const { runtime, scope } = getConfig();
+  const { start, end } = resolveWindow({
+    period: query.period,
+    start: query.start,
+    end: query.end,
+    timeZone: runtime.timezone,
+    allTimeStart: scope.syncStartDate,
+    now,
+  });
+  return { start: start.toISOString(), end: end.toISOString() };
+}
+
 export function segmentReport(query: RawSegmentQuery, now = new Date()): SegmentReport {
   const db = getDb();
   const dimension = oneOf('dimension', query.dimension, SEGMENT_DIMENSIONS, 'source');
   const appIds = scopeOf(db, query.appIds);
-  const key = cacheKey('segments', { version: 2, dimension, scope: appIds.join(',') });
+  const range = rangeOf(query, now);
+  const key = cacheKey('segments', {
+    version: 3,
+    dimension,
+    scope: appIds.join(','),
+    period: query.period,
+    // A preset's end is always now, so only what was asked for goes in the key.
+    start: query.start,
+    end: query.end,
+  });
   const cached = readCache<SegmentReport>(db, key);
   if (cached) return cached;
-  const report = buildSegments(db, appIds, dimension, now);
+  const report = buildSegments(db, appIds, dimension, range);
   writeCache(db, key, report);
   return report;
 }
 
 export function segmentCustomerList(query: RawSegmentQuery, now = new Date()): { customers: SegmentCustomer[] } {
   const db = getDb();
-  const asOf = query.asOf ? new Date(query.asOf) : now;
-  if (Number.isNaN(asOf.getTime())) throw new MetricRequestError(`"${query.asOf}" is not a date.`);
   return {
     customers: segmentCustomers(
       db,
@@ -499,11 +487,10 @@ export function segmentCustomerList(query: RawSegmentQuery, now = new Date()): {
       {
         dimension: oneOf('dimension', query.dimension, SEGMENT_DIMENSIONS, 'source'),
         measure: oneOf('measure', query.measure, SEGMENT_MEASURES, 'installs'),
-        window: oneOf('window', query.window, SEGMENT_WINDOWS.map((entry) => entry.key), '30d'),
         segment: query.segment || undefined,
         plan: query.plan || undefined,
       },
-      asOf,
+      rangeOf(query, now),
     ),
   };
 }

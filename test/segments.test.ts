@@ -7,14 +7,21 @@ import {
   buildSegments,
   segmentCustomers,
   SEGMENT_MEASURES,
-  SEGMENT_WINDOWS,
   type SegmentDimension,
+  type SegmentRange,
+  type SegmentReport,
 } from '../src/metrics/reports/segments.js';
 import { importShopPlans, parseCsv, planName } from '../src/merchants/shopPlans.js';
 import { createApp } from '../src/server/index.js';
 import { APP_ID, resetEnvironment, seed } from './helpers.js';
 
 const NOW = new Date('2024-06-01T00:00:00Z');
+/** The `days` up to NOW. */
+const last = (days: number): SegmentRange => ({
+  start: new Date(NOW.getTime() - days * 86_400_000).toISOString(),
+  end: NOW.toISOString(),
+});
+const RANGES = [last(1), last(7), last(30)];
 const LISTING = 'https://apps.shopify.com/app-one';
 
 /** A listing visit and GA4's install event from the same browser. */
@@ -43,9 +50,9 @@ function coverage(...instants: string[]) {
   }
 }
 
-const report = (dimension: SegmentDimension) => buildSegments(getDb(), [APP_ID], dimension, NOW);
-const rowOf = (dimension: SegmentDimension, key: string) =>
-  report(dimension).rows.find((row) => row.key === key);
+const report = (dimension: SegmentDimension, days = 30) => buildSegments(getDb(), [APP_ID], dimension, last(days));
+const rowOf = (dimension: SegmentDimension, key: string, days = 30) =>
+  report(dimension, days).rows.find((row) => row.key === key);
 
 beforeEach(() => resetEnvironment());
 
@@ -84,13 +91,13 @@ describe('segments: keywords', () => {
     visitAndInstall('1', '2024-05-30T10:00:00Z', 'surface_type=search&surface_detail=Discount');
     visitAndInstall('2', '2024-05-30T11:00:00Z', 'surface_type=search&surface_detail=discount');
     visitAndInstall('3', '2024-05-30T12:00:00Z', 'st_source=admin-web&st_campaign=admin-search');
-    assert.equal(rowOf('keyword', 'keyword:app_store:discount')?.windows['7d'].installs, 2);
-    assert.equal(rowOf('keyword', 'hidden')?.windows['7d'].installs, 1);
+    assert.equal(rowOf('keyword', 'keyword:app_store:discount', 7)?.counts.installs, 2);
+    assert.equal(rowOf('keyword', 'hidden', 7)?.counts.installs, 1);
   });
 });
 
 describe('segments: counting', () => {
-  it('counts a store once however often it reinstalls, and nests the windows', () => {
+  it('counts a store once however often it reinstalls, and nests the ranges', () => {
     seed([], {
       installs: [
         { shopId: '1', at: '2024-05-10T00:00:00Z' },
@@ -99,10 +106,9 @@ describe('segments: counting', () => {
       ],
       uninstalls: [{ shopId: '1', at: '2024-05-20T00:00:00Z' }],
     });
-    const { totals } = report('source');
-    assert.equal(totals['24h'].installs, 1);
-    assert.equal(totals['7d'].installs, 2);
-    assert.equal(totals['30d'].installs, 2);
+    assert.equal(report('source', 1).totals.installs, 1);
+    assert.equal(report('source', 7).totals.installs, 2);
+    assert.equal(report('source', 30).totals.installs, 2);
   });
 
   it('counts an uninstall by when it happened, credited to the install it ended', () => {
@@ -111,8 +117,8 @@ describe('segments: counting', () => {
       uninstalls: [{ shopId: '1', at: '2024-05-31T00:00:01Z' }],
     });
     visitAndInstall('1', '2024-03-01T00:00:00Z', 'surface_type=search&surface_detail=discount');
-    const row = rowOf('source', 'source:shopify app store / search');
-    assert.deepEqual(row?.windows['24h'], { installs: 0, uninstalls: 1, sameDay: 0, converted: 0 });
+    const row = rowOf('source', 'source:shopify app store / search', 1);
+    assert.deepEqual(row?.counts, { installs: 0, uninstalls: 1, sameDay: 0, converted: 0 });
   });
 
   it('calls an uninstall same-day within 24 hours, across midnight', () => {
@@ -126,9 +132,9 @@ describe('segments: counting', () => {
         { shopId: '2', at: '2024-05-30T23:50:00Z' },
       ],
     });
-    const { totals } = report('source');
-    assert.equal(totals['7d'].uninstalls, 2);
-    assert.equal(totals['7d'].sameDay, 1);
+    const { totals } = report('source', 7);
+    assert.equal(totals.uninstalls, 2);
+    assert.equal(totals.sameDay, 1);
   });
 
   it('does not call a store closing an uninstall', () => {
@@ -136,7 +142,7 @@ describe('segments: counting', () => {
       installs: [{ shopId: '1', at: '2024-05-30T00:00:00Z' }],
       closes: [{ shopId: '1', at: '2024-05-30T05:00:00Z' }],
     });
-    assert.equal(report('source').totals['7d'].uninstalls, 0);
+    assert.equal(report('source', 7).totals.uninstalls, 0);
   });
 
   it('counts a store as converted once it has paid', () => {
@@ -152,9 +158,9 @@ describe('segments: counting', () => {
         ],
       },
     );
-    const { totals } = report('source');
-    assert.equal(totals['7d'].installs, 2);
-    assert.equal(totals['7d'].converted, 1);
+    const { totals } = report('source', 7);
+    assert.equal(totals.installs, 2);
+    assert.equal(totals.converted, 1);
   });
 });
 
@@ -168,9 +174,9 @@ describe('segments: installs with no source', () => {
       ],
     });
     coverage('2024-05-10T00:00:00.000Z', '2024-05-31T00:00:00.000Z');
-    assert.equal(rowOf('source', 'no_data')?.windows['30d'].installs, 1);
-    assert.equal(rowOf('source', 'not_recorded')?.windows['30d'].installs, 1);
-    assert.equal(rowOf('source', 'pending')?.windows['30d'].installs, 1);
+    assert.equal(rowOf('source', 'no_data', 30)?.counts.installs, 1);
+    assert.equal(rowOf('source', 'not_recorded', 30)?.counts.installs, 1);
+    assert.equal(rowOf('source', 'pending', 30)?.counts.installs, 1);
   });
 });
 
@@ -198,8 +204,8 @@ describe('segments: Shopify plan', () => {
       asOf: '2024-05-30T10:00:00.000Z',
     });
     importShopPlans(merchants('2024-05-31', { 88: 'Grow' }));
-    assert.equal(rowOf('plan', 'plan:Basic')?.windows['24h'].uninstalls, 1);
-    assert.equal(rowOf('plan', 'no_plan')?.windows['7d'].installs, 1);
+    assert.equal(rowOf('plan', 'plan:Basic', 1)?.counts.uninstalls, 1);
+    assert.equal(rowOf('plan', 'no_plan', 7)?.counts.installs, 1);
     assert.equal(report('plan').plansAsOf, '2024-05-31T10:00:00.000Z');
   });
 
@@ -262,17 +268,17 @@ describe('segments: customer lists', () => {
     });
     visitAndInstall('1', '2024-05-30T00:00:00Z', 'surface_type=search&surface_detail=discount');
     for (const dimension of ['source', 'keyword', 'plan'] as const) {
-      const built = report(dimension);
-      for (const { key: window } of SEGMENT_WINDOWS) {
+      for (const range of RANGES) {
+        const built = buildSegments(getDb(), [APP_ID], dimension, range);
         for (const measure of SEGMENT_MEASURES) {
           for (const row of built.rows) {
-            const listed = segmentCustomers(getDb(), [APP_ID], { dimension, measure, window, segment: row.key }, NOW);
-            assert.equal(listed.length, row.windows[window][measure]);
+            const listed = segmentCustomers(getDb(), [APP_ID], { dimension, measure, segment: row.key }, range);
+            assert.equal(listed.length, row.counts[measure]);
           }
         }
       }
     }
-    const [store] = segmentCustomers(getDb(), [APP_ID], { dimension: 'keyword', measure: 'sameDay', window: '7d' }, NOW);
+    const [store] = segmentCustomers(getDb(), [APP_ID], { dimension: 'keyword', measure: 'sameDay' }, last(7));
     assert.equal(store?.shopId, '1');
     assert.equal(store?.keyword, 'discount');
   });
@@ -296,29 +302,29 @@ describe('segments: customer lists', () => {
     importShopPlans(merchants('2024-05-31', { 1: 'Plus', 2: 'Plus', 3: 'Basic' }));
 
     const discount = rowOf('keyword', 'keyword:app_store:discount')!;
-    assert.equal(discount.plans['plan:Plus']!['30d'].installs, 2);
-    assert.equal(discount.plans['plan:Plus']!['30d'].converted, 1);
-    assert.equal(discount.plans['plan:Basic']!['30d'].sameDay, 1);
+    assert.equal(discount.plans['plan:Plus']!.installs, 2);
+    assert.equal(discount.plans['plan:Plus']!.converted, 1);
+    assert.equal(discount.plans['plan:Basic']!.sameDay, 1);
     assert.equal(discount.plans['no_plan'], undefined);
     assert.deepEqual(report('source').plans.map((plan) => plan.label), ['Basic', 'Plus', 'Shopify plan not known']);
 
     for (const dimension of ['source', 'keyword'] as const) {
-      const built = report(dimension);
-      for (const { key: window } of SEGMENT_WINDOWS) {
+      for (const range of RANGES) {
+        const built = buildSegments(getDb(), [APP_ID], dimension, range);
         for (const measure of SEGMENT_MEASURES) {
           for (const row of built.rows) {
             let sum = 0;
             for (const plan of built.plans) {
-              const value = row.plans[plan.key]?.[window][measure] ?? 0;
-              const query = { dimension, measure, window, segment: row.key, plan: plan.key };
-              assert.equal(segmentCustomers(getDb(), [APP_ID], query, NOW).length, value);
+              const value = row.plans[plan.key]?.[measure] ?? 0;
+              const query = { dimension, measure, segment: row.key, plan: plan.key };
+              assert.equal(segmentCustomers(getDb(), [APP_ID], query, range).length, value);
               sum += value;
             }
-            assert.equal(sum, row.windows[window][measure]);
+            assert.equal(sum, row.counts[measure]);
           }
           for (const plan of built.plans) {
-            const down = built.rows.reduce((sum, row) => sum + (row.plans[plan.key]?.[window][measure] ?? 0), 0);
-            assert.equal(down, plan.windows[window][measure]);
+            const down = built.rows.reduce((sum, row) => sum + (row.plans[plan.key]?.[measure] ?? 0), 0);
+            assert.equal(down, plan.counts[measure]);
           }
         }
       }
@@ -330,9 +336,18 @@ describe('segments: customer lists', () => {
     const server = createApp().listen(0);
     try {
       const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/segments`;
-      assert.equal((await fetch(`${base}?dimension=keyword`)).status, 200);
-      const list = await fetch(`${base}/customers?window=7d&asOf=${NOW.toISOString()}`);
-      assert.equal(((await list.json()) as { customers: unknown[] }).customers.length, 1);
+      const day = async (at: string) => {
+        const built = (await (await fetch(`${base}?period=custom&start=${at}&end=${at}`)).json()) as SegmentReport;
+        const list = await fetch(`${base}/customers?period=custom&start=${built.start}&end=${built.end}`);
+        const { customers } = (await list.json()) as { customers: unknown[] };
+        assert.equal(customers.length, built.totals.installs);
+        return built.totals.installs;
+      };
+      assert.equal(await day('2024-05-30'), 1);
+      assert.equal(await day('2024-05-29'), 0);
+      for (const period of ['last_24_hours', 'last_30_days', 'all_time']) {
+        assert.equal((await fetch(`${base}?dimension=keyword&period=${period}`)).status, 200);
+      }
       const upload = (body: string) =>
         fetch(`${base}/plans`, { method: 'POST', headers: { 'content-type': 'text/csv' }, body });
       assert.equal((await upload(merchants('2024-05-30', { 1: 'Basic' }))).status, 200);
@@ -340,7 +355,8 @@ describe('segments: customer lists', () => {
       assert.equal(refused.status, 400);
       assert.match(((await refused.json()) as { error: string }).error, /plan_publicDisplayName/);
       assert.equal((await fetch(`${base}?dimension=nope`)).status, 400);
-      assert.equal((await fetch(`${base}/customers?asOf=nope`)).status, 400);
+      assert.equal((await fetch(`${base}?period=nope`)).status, 400);
+      assert.equal((await fetch(`${base}/customers?period=custom&start=nope`)).status, 400);
       assert.equal((await fetch(`${base}?appIds=222`)).status, 403);
     } finally {
       server.close();

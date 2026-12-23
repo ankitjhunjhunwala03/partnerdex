@@ -45,6 +45,10 @@ export function formatValue(
   }
 }
 
+export function formatCount(value: number): string {
+  return formatValue(value, 'count', null);
+}
+
 export function formatBucketDate(iso: string, interval: string): string {
   const date = new Date(iso);
   switch (interval) {

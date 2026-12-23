@@ -26,7 +26,7 @@ import {
   type SyncStatus,
 } from './api';
 import { useOverviewCards } from './useOverview';
-import { formatDateTime } from './format';
+import { formatCalendarDate, formatDateTime } from './format';
 import { Login } from './components/Login';
 import { InfoTip } from './components/InfoTip';
 import { MetricCard } from './components/MetricCard';
@@ -103,6 +103,7 @@ function Chunk({ children }: { children: ReactNode }) {
 }
 
 const PERIODS = [
+  { value: 'last_24_hours', label: 'Last 24 hours' },
   { value: 'last_7_days', label: 'Last 7 days' },
   { value: 'last_30_days', label: 'Last 30 days' },
   { value: 'last_90_days', label: 'Last 90 days' },
@@ -112,6 +113,15 @@ const PERIODS = [
   { value: 'all_time', label: 'All time' },
   { value: 'custom', label: 'Custom range…' },
 ];
+
+/** A day is too short for the charts, which draw one point a day, but not for a list of stores. */
+const SEGMENTS_ONLY_PERIOD = 'last_24_hours';
+
+/** The range as words: the preset's name, or the two dates picked. */
+function rangeLabel({ period, start, end }: Pick<QueryState, 'period' | 'start' | 'end'>): string {
+  if (period !== 'custom') return PERIODS.find((item) => item.value === period)?.label ?? '';
+  return start === end ? formatCalendarDate(start) : `${formatCalendarDate(start)} – ${formatCalendarDate(end)}`;
+}
 
 /**
  * A `YYYY-MM-DD` local day — the only format a date input reads or writes, and
@@ -441,6 +451,9 @@ function Dashboard({ onLogout }: { onLogout?: () => void }) {
   const [defaultsFor, setDefaultsFor] = useState<string | null>(null);
   if (defaultsFor !== page.id) {
     setDefaultsFor(page.id);
+    if (query.period === SEGMENTS_ONLY_PERIOD && page.kind !== 'segments') {
+      setQuery((current) => ({ ...current, period: 'last_7_days' }));
+    }
     const defaults = page.defaults;
     if (defaults) {
       setQuery((current) => {
@@ -742,7 +755,7 @@ function Dashboard({ onLogout }: { onLogout?: () => void }) {
         {/* Which filters a page shows is declared on the page, because they are
             not universally meaningful: trials say nothing about a listing, and
             a star rating says nothing about revenue. */}
-        {!isMetrics ? null : (
+        {!isMetrics && (!isCustomers || route.param) ? null : (
           <div className="controls">
             {/* Absent, not disabled, on an instance with one organization: a
                 control with a single option is a control that only takes up
@@ -848,7 +861,9 @@ function Dashboard({ onLogout }: { onLogout?: () => void }) {
                   title={fixedRange ? 'The grouped view covers the last seven days.' : undefined}
                   onChange={(event) => patch(periodChange(event.target.value, query))}
                 >
-                  {PERIODS.map((item) => (
+                  {PERIODS.filter(
+                    (item) => item.value !== SEGMENTS_ONLY_PERIOD || page.kind === 'segments',
+                  ).map((item) => (
                     <option key={item.value} value={item.value}>
                       {item.label}
                     </option>
@@ -1099,9 +1114,17 @@ function Dashboard({ onLogout }: { onLogout?: () => void }) {
           </Chunk>
         ) : null}
 
-        {page.kind === 'segments' && hasData ? (
+        {page.kind === 'segments' && hasData && rangeReady ? (
           <Chunk>
-            <Segments appId={query.appId} orgId={query.orgId} key={dataVersion} />
+            <Segments
+              appId={query.appId}
+              orgId={query.orgId}
+              period={query.period}
+              start={query.start}
+              end={query.end}
+              rangeLabel={rangeLabel(query)}
+              dataVersion={dataVersion}
+            />
           </Chunk>
         ) : null}
 
@@ -1134,7 +1157,7 @@ function Dashboard({ onLogout }: { onLogout?: () => void }) {
                 start={query.start}
                 end={query.end}
                 granularity={query.granularity}
-                key={dataVersion}
+                dataVersion={dataVersion}
               />
             </Chunk>
           ) : null

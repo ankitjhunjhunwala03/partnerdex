@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import '@fontsource-variable/inter';
 import App from './App';
 import './styles.css';
+import './lists.css';
 
 /*
  * A tab left open across a deploy still holds the old build's page, whose

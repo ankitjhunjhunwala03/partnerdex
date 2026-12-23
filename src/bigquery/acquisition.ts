@@ -311,6 +311,9 @@ export interface AcquisitionOptions {
  * SQL narrows to the visits that could qualify; the rule above picks among
  * them. A shop installed more than once in range is credited from its first
  * install — the reinstall is a returning merchant, not a new acquisition.
+ *
+ * The `+` keeps SQLite off the index on app and time, which reads every visit
+ * to the app in the window for each install. One browser's visits are few.
  */
 export function shopAcquisitions(
   appIds: string[],
@@ -362,7 +365,7 @@ export function shopAcquisitions(
          LEFT JOIN browsers b
            ON b.app_id = f.app_id AND b.shop_id = f.shop_id
          LEFT JOIN listing_events e
-           ON e.app_id = b.app_id
+           ON +e.app_id = b.app_id
           AND e.anonymous_id = b.anonymous_id
           AND e.occurred_at <= b.installed_at
           AND e.occurred_at >= strftime('%Y-%m-%dT%H:%M:%fZ', b.installed_at, ?)
@@ -717,7 +720,7 @@ function touchesBefore(
     .prepare(
       `SELECT occurred_at, source, medium, campaign, page_location, page_referrer
          FROM listing_events
-        WHERE app_id = ? AND anonymous_id = ?
+        WHERE +app_id = ? AND anonymous_id = ?
           AND occurred_at <= ? AND occurred_at >= ?`,
     )
     .all(

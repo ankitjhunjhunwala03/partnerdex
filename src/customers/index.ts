@@ -1,4 +1,5 @@
 import { getDb, type Db } from '../db/index.js';
+import { shopPlanNames } from '../merchants/shopPlans.js';
 import { asOfPredicate, type AsOfOptions } from '../metrics/asof.js';
 import { reviewsForShop, type ReviewSummary } from '../reviews/index.js';
 import { resolveScopedAppIds } from '../sync/index.js';
@@ -59,7 +60,11 @@ function scope(db: Db, appIds: string[]): string[] {
   return appIds.length > 0 ? appIds : resolveScopedAppIds(db);
 }
 
-export type CustomerStatus = 'paying' | 'trialing' | 'installed' | 'churned' | 'gone';
+export const CUSTOMER_STATUSES = ['paying', 'trialing', 'installed', 'churned', 'gone'] as const;
+export type CustomerStatus = (typeof CUSTOMER_STATUSES)[number];
+
+/** Asks the plan filter for stores whose Shopify plan is not known. */
+export const NO_SHOPIFY_PLAN = 'none';
 
 export interface CustomerSummary {
   shopId: string;
@@ -74,10 +79,14 @@ export interface CustomerSummary {
   lifetimeNet: number;
   firstSeenAt: string | null;
   lastEventAt: string | null;
+  /** The store's own Shopify plan, not its plan on an app. Null when not known. */
+  shopifyPlan: string | null;
 }
 
 export interface CustomerListResult {
   customers: CustomerSummary[];
+  /** The Shopify plans there are to filter by; empty until any are known. */
+  shopifyPlans: string[];
   total: number;
   limit: number;
   offset: number;
@@ -114,6 +123,14 @@ function statusOf(row: SummaryRow): CustomerStatus {
   // from one who only ever installed, because they are different losses.
   return row.lifetimeGross > PAYING ? 'churned' : 'gone';
 }
+
+/** `statusOf` in SQL, so a filter on it still pages and counts in the database. */
+const STATUS_SQL = `CASE
+  WHEN mrr > ${PAYING} THEN 'paying'
+  WHEN onTrial > 0 THEN 'trialing'
+  WHEN activeInstalls > 0 THEN 'installed'
+  WHEN lifetimeGross > ${PAYING} THEN 'churned'
+  ELSE 'gone' END`;
 
 /**
  * Builds the per-shop aggregate. One statement rather than a query per shop,
@@ -205,8 +222,10 @@ function summarySql(appIds: string[], searching: boolean): { sql: string; params
              COALESCE(p.net, 0) AS lifetimeNet,
              COALESCE(es.n, 0) AS everSubscribed,
              se.first_at AS firstSeenAt,
-             se.last_at AS lastEventAt
+             se.last_at AS lastEventAt,
+             sp.plan AS shopifyPlan
       FROM matched m
+      LEFT JOIN shop_plans sp ON sp.domain = LOWER(m.myshopify_domain)
       LEFT JOIN live_subs ls ON ls.shop_id = m.id
       LEFT JOIN usage_now un ON un.shop_id = m.id
       LEFT JOIN trialing t ON t.shop_id = m.id
@@ -236,6 +255,10 @@ export function listCustomers(options: {
   offset?: number;
   sort?: CustomerSort;
   appIds?: string[];
+  /** Any of these; empty for all. */
+  statuses?: string[];
+  /** Any of these Shopify plans, or `NO_SHOPIFY_PLAN`; empty for all. */
+  shopifyPlans?: string[];
 } = {}): CustomerListResult {
   const db = getDb();
   const appIds = scope(db, options.appIds ?? []);
@@ -260,6 +283,16 @@ export function listCustomers(options: {
     // A pasted shop id should find exactly one merchant, not every id containing it.
     params.exact = search;
   }
+  const filters: string[] = [];
+  if (options.statuses?.length) {
+    filters.push(`${STATUS_SQL} IN (SELECT value FROM json_each(@statuses))`);
+    params.statuses = JSON.stringify(options.statuses);
+  }
+  if (options.shopifyPlans?.length) {
+    filters.push(`COALESCE(shopifyPlan, '${NO_SHOPIFY_PLAN}') IN (SELECT value FROM json_each(@plans))`);
+    params.plans = JSON.stringify(options.shopifyPlans);
+  }
+  const matching = `(${built.sql})${filters.length > 0 ? ` WHERE ${filters.join(' AND ')}` : ''}`;
 
   /*
    * One execution, not two.
@@ -277,18 +310,18 @@ export function listCustomers(options: {
    */
   const rows = db
     .prepare(
-      `SELECT *, COUNT(*) OVER () AS total FROM (${built.sql})
+      `SELECT *, COUNT(*) OVER () AS total FROM ${matching}
        ORDER BY ${ORDER_BY[sort]} LIMIT @limit OFFSET @offset`,
     )
     .all({ ...params, limit, offset }) as Array<
-    SummaryRow & { everSubscribed: number; total: number }
+    SummaryRow & { everSubscribed: number; total: number; shopifyPlan: string | null }
   >;
 
   const total =
     rows[0]?.total ??
     (offset === 0
       ? 0
-      : (db.prepare(`SELECT COUNT(*) AS n FROM (${built.sql})`).get(params) as { n: number }).n);
+      : (db.prepare(`SELECT COUNT(*) AS n FROM ${matching}`).get(params) as { n: number }).n);
 
   return {
     customers: rows.map((row) => ({
@@ -304,7 +337,9 @@ export function listCustomers(options: {
       lifetimeNet: row.lifetimeNet,
       firstSeenAt: row.firstSeenAt,
       lastEventAt: row.lastEventAt,
+      shopifyPlan: row.shopifyPlan,
     })),
+    shopifyPlans: shopPlanNames(db),
     total,
     limit,
     offset,
@@ -358,6 +393,8 @@ export interface CustomerDetail {
   lifetimeGross: number;
   lifetimeNet: number;
   paymentCount: number;
+  /** The store's own Shopify plan. Null when not known. */
+  shopifyPlan: string | null;
   firstSeenAt: string | null;
   lastEventAt: string | null;
   subscriptions: CustomerSubscription[];
@@ -765,6 +802,10 @@ export function getCustomer(
     usageByApp,
   });
 
+  const shopifyPlan =
+    (db.prepare('SELECT plan FROM shop_plans WHERE domain = LOWER(?)').get(shop.domain) as { plan: string } | undefined)
+      ?.plan ?? null;
+
   const mrr = apps.reduce((sum, app) => sum + app.mrr, 0);
   const activeSubscriptions = detailed.filter((row) => row.status === 'active').length;
   const onTrial = detailed.filter((row) => row.status === 'trialing').length;
@@ -806,6 +847,7 @@ export function getCustomer(
     lifetimeGross: money.gross,
     lifetimeNet: money.net,
     paymentCount: money.n,
+    shopifyPlan,
     firstSeenAt: span.firstAt,
     lastEventAt: span.lastAt,
     subscriptions: detailed,

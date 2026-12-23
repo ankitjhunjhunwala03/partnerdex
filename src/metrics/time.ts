@@ -9,6 +9,7 @@ export type Interval = 'hour' | 'day' | 'week' | 'month';
 export const INTERVALS: readonly Interval[] = ['hour', 'day', 'week', 'month'];
 
 export const PERIODS = [
+  'last_24_hours',
   'last_7_days',
   'last_30_days',
   'last_90_days',
@@ -301,6 +302,9 @@ export function resolveWindow(input: ResolveWindowInput): Window {
     const lastDays = (count: number) =>
       startOfInterval(addDays(new Date(anchor.getTime() - 1), -(count - 1)), 'day', timeZone);
     switch (period) {
+      case 'last_24_hours':
+        start = new Date(anchor.getTime() - MS_PER_DAY);
+        break;
       case 'last_7_days':
         start = lastDays(7);
         break;

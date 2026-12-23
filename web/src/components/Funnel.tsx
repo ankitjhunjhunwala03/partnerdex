@@ -349,6 +349,7 @@ export function Funnel({
   start,
   end,
   granularity,
+  dataVersion,
 }: {
   appId: string;
   orgId?: string;
@@ -357,6 +358,8 @@ export function Funnel({
   start?: string;
   end?: string;
   granularity: Granularity;
+  /** Changes when a sync lands: read again, but keep the page as it is. */
+  dataVersion: number;
 }) {
   const [data, setData] = useState<FunnelResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -398,7 +401,7 @@ export function Funnel({
     return () => {
       cancelled = true;
     };
-  }, [appId, orgId, period, start, end, granularity]);
+  }, [appId, orgId, period, start, end, granularity, dataVersion]);
 
   const toggle = useCallback(
     (key: string) => {

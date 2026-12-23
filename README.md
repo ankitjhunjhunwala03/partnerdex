@@ -190,8 +190,8 @@ Since the Partner API does not include review data, PartnerDex crawls the public
 - **Attribution:** Reviews are matched to customer database entries by unique installer store name. Unmatched reviews can be linked manually via the UI.
 
 ### Shopify Plans
-The Partner API does not include a store's own Shopify plan, so **Segments → Shopify plan** reads it from your apps.
-- **From an app's API:** connect each app on that page with an address and a secret. Every sync asks for the stores that changed since the last one, and once a day for all of them. If an app cannot be reached, its last known plans stay. The endpoint answers:
+The Partner API does not include a store's own Shopify plan, so **Segments → Shopify plan data** reads it from your apps. Segments and Customers can both be filtered by it.
+- **From an app's API:** connect each app there with an address and a secret. Every sync asks for the stores that changed since the last one, and once a day for all of them. If an app cannot be reached, its last known plans stay. The endpoint answers:
   ```
   GET <address>?updated_since=<as_of>&cursor=<next_cursor>      Authorization: Bearer <secret>
   { "shops": [{ "domain": "example.myshopify.com", "plan": "Grow", "uninstalled_at": null }],

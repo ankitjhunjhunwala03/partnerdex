@@ -30,6 +30,14 @@ export const INACTIVE_PLAN = 'Inactive';
 export const TRIAL_PLAN = 'Shopify trial';
 export const OTHER_PLAN = 'Other';
 
+/** Smallest plan first, then what is not a paid plan. A name not listed follows them. */
+const PLAN_ORDER = ['Basic', 'Grow', 'Advanced', 'Plus', TRIAL_PLAN, DEVELOPMENT_PLAN, INACTIVE_PLAN, OTHER_PLAN];
+
+export function comparePlans(a: string, b: string): number {
+  const rank = (plan: string) => (PLAN_ORDER.includes(plan) ? PLAN_ORDER.indexOf(plan) : PLAN_ORDER.length);
+  return rank(a) - rank(b) || a.localeCompare(b);
+}
+
 /**
  * One name per plan. The two files name the same plan differently, and Grow was
  * called "Shopify" until 2025, which is what stores that left before then still
@@ -189,6 +197,11 @@ export function shopPlansById(db: Db): Map<string, string> {
     )
     .all() as Array<{ id: string; plan: string }>;
   return new Map(rows.map((row) => [row.id, row.plan]));
+}
+
+/** Every plan a synced store is on, in display order. */
+export function shopPlanNames(db: Db): string[] {
+  return [...new Set(shopPlansById(db).values())].sort(comparePlans);
 }
 
 /** The moment the newest file or app API reading describes. */

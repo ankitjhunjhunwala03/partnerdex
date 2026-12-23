@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { getDb } from '../src/db/index.js';
 import { closeDb } from '../src/db/index.js';
-import { getCustomer, listCustomers } from '../src/customers/index.js';
+import { CUSTOMER_STATUSES, getCustomer, listCustomers, NO_SHOPIFY_PLAN } from '../src/customers/index.js';
+import { saveShopPlans } from '../src/merchants/shopPlans.js';
 import { runMetric } from '../src/metrics/registry.js';
 import { rebuildDerivedTables } from '../src/sync/derive.js';
 import { insertTransactions, type TransactionNode } from '../src/sync/ingest.js';
@@ -844,6 +845,28 @@ describe("the customer read model", () => {
     const past = listCustomers({ limit: 1, offset: all.total + 10 });
     assert.equal(past.customers.length, 0);
     assert.equal(past.total, all.total);
+  });
+
+  it('filters by status and Shopify plan, and counts what it filtered', () => {
+    assert.deepEqual(listCustomers().shopifyPlans, []);
+    saveShopPlans([{ domain: 's7.example', plan: 'Shopify Plus' }], 'app', '2024-06-01T00:00:00.000Z');
+
+    const every = listCustomers({ limit: 200 });
+    assert.deepEqual(every.shopifyPlans, ['Plus']);
+    for (const status of CUSTOMER_STATUSES) {
+      const found = listCustomers({ limit: 200, statuses: [status] });
+      assert.equal(found.total, every.customers.filter((row) => row.status === status).length);
+      assert.ok(found.customers.every((row) => row.status === status));
+    }
+
+    const plus = listCustomers({ shopifyPlans: ['Plus'] });
+    assert.deepEqual(plus.customers.map((row) => [row.shopId, row.shopifyPlan]), [['7', 'Plus']]);
+    assert.equal(listCustomers({ shopifyPlans: [NO_SHOPIFY_PLAN] }).total, every.total - 1);
+    assert.equal(listCustomers({ shopifyPlans: ['Plus', NO_SHOPIFY_PLAN] }).total, every.total);
+    assert.equal(listCustomers({ shopifyPlans: ['Plus'], offset: 10 }).total, 1);
+    assert.equal(listCustomers({ shopifyPlans: ['Plus'], search: 's8.example' }).total, 0);
+    assert.equal(getCustomer('7')!.shopifyPlan, 'Plus');
+    assert.equal(getCustomer('8')!.shopifyPlan, null);
   });
 
   it('separates a paying merchant from one who left', () => {
