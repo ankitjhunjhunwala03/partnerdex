@@ -27,6 +27,7 @@ import { recordUsageChargeNames } from '../usage/chargeTypes.js';
 import { rebuildDerivedTables } from './derive.js';
 import { syncReviews, type ReviewSyncResult } from '../appstore/ingest.js';
 import { syncListingEvents, type ListingSyncResult } from '../bigquery/ingest.js';
+import { syncPlanSources, type PlanSyncResult } from '../merchants/planSources.js';
 import { syncAffiliates, type AffiliateSyncResult } from '../affiliates/pipeline.js';
 import { HEARTBEAT_INTERVAL_MS, SyncReporter, type PhaseEvent } from './progress.js';
 
@@ -445,6 +446,7 @@ export interface SyncResult {
   reviewEvents: number;
   reviews: ReviewSyncResult;
   listing: ListingSyncResult;
+  plans: PlanSyncResult;
   affiliates: AffiliateSyncResult;
 }
 
@@ -659,6 +661,15 @@ async function runSyncReported(options: SyncOptions, reporter: SyncReporter): Pr
     onProgress(`Listing traffic: ${listing.rows} event(s) across ${listing.apps.length} app(s).`);
   }
 
+  // Each store's Shopify plan, from the apps that serve it. A failure is kept on
+  // the source and shown beside it, and never fails the sync.
+  const plans = await reporter.phase(
+    'plans',
+    null,
+    () => syncPlanSources(db, appIds, { force: options.full, onProgress }),
+    (result) => ({ stores: result.stores, apps: result.apps.length, failed: result.failed.length }),
+  );
+
   onProgress('Rebuilding derived subscription and install indexes...');
   const derived = await reporter.phase(
     'derive',
@@ -732,6 +743,7 @@ async function runSyncReported(options: SyncOptions, reporter: SyncReporter): Pr
     events,
     reviews,
     listing,
+    plans,
     affiliates,
     ...derived,
   };

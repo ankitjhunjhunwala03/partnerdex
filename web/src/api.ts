@@ -737,6 +737,104 @@ export const fetchFunnel = (options: {
   return getJson<FunnelResponse>(`/api/funnel?${params.toString()}`);
 };
 
+/* -------------------------------------------------------------- segments */
+
+export type SegmentDimension = 'source' | 'keyword' | 'plan';
+export type SegmentMeasure = 'installs' | 'uninstalls' | 'sameDay' | 'converted';
+export type SegmentWindow = '24h' | '7d' | '30d';
+export type SegmentCounts = Record<SegmentMeasure, number>;
+
+export interface SegmentRow {
+  key: string;
+  label: string;
+  detail: string | null;
+  /** False for installs with no answer for this dimension. */
+  known: boolean;
+  windows: Record<SegmentWindow, SegmentCounts>;
+}
+
+export interface SegmentReport {
+  dimension: SegmentDimension;
+  asOf: string;
+  windows: Array<{ key: SegmentWindow; label: string }>;
+  rows: SegmentRow[];
+  totals: Record<SegmentWindow, SegmentCounts>;
+  /** The moment the newest imported plan file describes; null before the first. */
+  plansAsOf: string | null;
+}
+
+export interface SegmentCustomer {
+  appId: string;
+  appName: string | null;
+  shopId: string;
+  name: string | null;
+  domain: string | null;
+  installedAt: string;
+  uninstalledAt: string | null;
+  paying: boolean;
+  source: string;
+  keyword: string;
+  /** The store's own Shopify plan, not its plan on the app. */
+  plan: string | null;
+}
+
+const segmentParams = (options: { appId?: string; orgId?: string; dimension: SegmentDimension }) => {
+  const params = new URLSearchParams({ dimension: options.dimension });
+  if (options.appId) params.set('appIds', options.appId);
+  if (options.orgId) params.set('orgId', options.orgId);
+  return params;
+};
+
+export const fetchSegments = (options: {
+  appId?: string;
+  orgId?: string;
+  dimension: SegmentDimension;
+}): Promise<SegmentReport> => getJson<SegmentReport>(`/api/segments?${segmentParams(options).toString()}`);
+
+/** The API one app serves its stores' plans on. The secret never comes back. */
+export interface PlanSource {
+  appId: string;
+  appName: string | null;
+  /** Null until the app is connected. */
+  url: string | null;
+  secretHint: string | null;
+  syncedAt: string | null;
+  stores: number | null;
+  lastError: string | null;
+}
+
+const PLAN_SOURCES = '/api/segments/plan-sources';
+
+export const fetchPlanSources = (): Promise<{ sources: PlanSource[] }> => getJson(PLAN_SOURCES);
+
+/** Reads the app once, and saves the connection only if that worked. */
+export const connectPlanSource = (appId: string, input: { url: string; secret: string }): Promise<PlanSource> =>
+  sendJson('PUT', `${PLAN_SOURCES}/${encodeURIComponent(appId)}`, input);
+
+export const removePlanSource = (appId: string): Promise<void> =>
+  sendJson('DELETE', `${PLAN_SOURCES}/${encodeURIComponent(appId)}`);
+
+export const importShopPlans = (file: File): Promise<{ stores: number; matched: number; asOf: string }> =>
+  request('/api/segments/plans', { method: 'POST', headers: { 'content-type': 'text/csv' }, body: file });
+
+export const fetchSegmentCustomers = (options: {
+  appId?: string;
+  orgId?: string;
+  dimension: SegmentDimension;
+  measure: SegmentMeasure;
+  window: SegmentWindow;
+  /** A row's key; omitted for the whole column. */
+  segment?: string;
+  asOf: string;
+}): Promise<{ customers: SegmentCustomer[] }> => {
+  const params = segmentParams(options);
+  params.set('measure', options.measure);
+  params.set('window', options.window);
+  params.set('asOf', options.asOf);
+  if (options.segment) params.set('segment', options.segment);
+  return getJson<{ customers: SegmentCustomer[] }>(`/api/segments/customers?${params.toString()}`);
+};
+
 /* -------------------------------------------------------------- bigquery */
 
 /**

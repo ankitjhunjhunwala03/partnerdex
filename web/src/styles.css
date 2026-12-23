@@ -3865,3 +3865,138 @@ button.primary:disabled,
   background: var(--surface-2);
   box-shadow: none;
 }
+
+/* Segments: two switches over one table, and the stores behind a figure. */
+.segment-controls {
+  gap: 12px;
+}
+
+.segment-switch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.segment-switch button {
+  border: 0;
+  padding: 8px 14px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.segment-switch button:hover {
+  background: var(--hover-wash);
+}
+
+.segment-switch button[aria-pressed='true'] {
+  background: var(--brand);
+  color: var(--brand-on);
+}
+
+.segment-figure,
+.segment-more {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--brand-accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.segment-figure {
+  font-weight: 600;
+}
+
+.segment-figure:hover,
+.segment-figure.selected,
+.segment-more:hover {
+  text-decoration: underline;
+}
+
+.segment-more {
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+.segment-zero {
+  color: var(--muted);
+}
+
+.segment-detail {
+  display: block;
+  max-width: 420px;
+  color: var(--muted);
+  font-size: 0.85em;
+  white-space: normal;
+}
+
+.segment-total th,
+.segment-total td {
+  border-bottom: 1px solid var(--border);
+}
+
+.segment-stores {
+  margin-top: 16px;
+}
+
+.segment-stores .segment-more {
+  margin-top: 0;
+}
+
+.segment-stores-list {
+  max-height: 560px;
+  overflow-y: auto;
+}
+
+/* Names, not figures: they wrap, so every column fits beside the store. */
+.segment-stores-list td.segment-text,
+.segment-stores-list th.segment-text {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 110px;
+}
+
+.segment-stores-list td:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 180px;
+}
+
+.segment-import {
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+
+.segment-import p {
+  margin: 0 0 8px;
+  max-width: 80ch;
+}
+
+.segment-sources {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.segment-sources li {
+  padding: 6px 0;
+}
+
+.segment-sources .segment-more {
+  margin-top: 0;
+}
+
+.segment-sources form {
+  margin: 8px 0;
+  max-width: 900px;
+}
+
+.segment-import-failed {
+  color: var(--delta-down);
+}

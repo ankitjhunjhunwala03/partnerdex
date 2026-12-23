@@ -189,6 +189,16 @@ Since the Partner API does not include review data, PartnerDex crawls the public
 - **Syncing:** Crawling is sequential, rate-limited, and obeys `robots.txt`. Gaps in reviews (indicating a deleted or removed review) are detected via daily deep sweeps (`REVIEW_SWEEP_HOURS`).
 - **Attribution:** Reviews are matched to customer database entries by unique installer store name. Unmatched reviews can be linked manually via the UI.
 
+### Shopify Plans
+The Partner API does not include a store's own Shopify plan, so **Segments → Shopify plan** reads it from your apps.
+- **From an app's API:** connect each app on that page with an address and a secret. PartnerDex reads it at most hourly, as part of the sync. If an app cannot be reached, its last known plans stay. The endpoint answers:
+  ```
+  GET <address>?cursor=<next_cursor>      Authorization: Bearer <secret>
+  { "shops": [{ "domain": "example.myshopify.com", "plan": "Grow", "uninstalled_at": null }], "next_cursor": null }
+  ```
+  Include stores that have uninstalled, or uninstalls cannot be split by plan. The secret needs at least 16 characters, and the address must be `https://`.
+- **From a file:** a CSV of your app's database with the columns `myshopifyDomain` and `plan_publicDisplayName`, or the Partner Dashboard's *Export current merchants* file, which leaves out stores that have uninstalled.
+
 ### Install Funnel and BigQuery
 The funnel spans five steps, and it is deliberately fed by two different stores:
 

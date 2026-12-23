@@ -61,6 +61,7 @@ const BigQuery = lazy(() => import('./components/BigQuery').then((m) => ({ defau
 const Organizations = lazy(() =>
   import('./components/Organizations').then((m) => ({ default: m.Organizations })),
 );
+const Segments = lazy(() => import('./components/Segments').then((m) => ({ default: m.Segments })));
 const Funnel = lazy(() => import('./components/Funnel').then((m) => ({ default: m.Funnel })));
 const Notifications = lazy(() =>
   import('./components/Notifications').then((m) => ({ default: m.Notifications })),
@@ -1095,6 +1096,12 @@ function Dashboard({ onLogout }: { onLogout?: () => void }) {
         {isOrganizations ? (
           <Chunk>
             <Organizations />
+          </Chunk>
+        ) : null}
+
+        {page.kind === 'segments' && hasData ? (
+          <Chunk>
+            <Segments appId={query.appId} orgId={query.orgId} key={dataVersion} />
           </Chunk>
         ) : null}
 

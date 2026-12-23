@@ -34,6 +34,9 @@ import { affiliatesAdminRouter } from './affiliatesAdmin.js';
 import { organizationsRouter } from './organizations.js';
 import { listAppSources } from '../bigquery/connection.js';
 import { funnelReport } from '../metrics/reports/funnel.js';
+import { connectPlanSource, listPlanSources, removePlanSource } from '../merchants/planSources.js';
+import { importShopPlans } from '../merchants/shopPlans.js';
+import { segmentCustomerList, segmentReport, type RawSegmentQuery } from '../metrics/reports/segments.js';
 
 
 function queryOf(request: express.Request): RawMetricQuery {
@@ -286,6 +289,86 @@ export function createApp(): express.Express {
           nocache: pick('nocache'),
         }),
       );
+    } catch (error) {
+      sendError(response, error);
+    }
+  });
+
+  /**
+   * Installs, uninstalls and conversions by segment, and the stores behind any
+   * one figure. `asOf` on the second is the report's own, so the list is cut at
+   * the instant the count was.
+   */
+  const segmentQuery = (request: express.Request): RawSegmentQuery => {
+    const pick = (name: string): string | undefined => {
+      const value = request.query[name];
+      return typeof value === 'string' ? value : undefined;
+    };
+    return {
+      dimension: pick('dimension'),
+      measure: pick('measure'),
+      window: pick('window'),
+      segment: pick('segment'),
+      asOf: pick('asOf'),
+      appIds: pick('appIds') || orgScope(orgOf(request)).join(','),
+    };
+  };
+
+  app.get('/api/segments', (request, response) => {
+    try {
+      response.json(segmentReport(segmentQuery(request)));
+    } catch (error) {
+      sendError(response, error);
+    }
+  });
+
+  app.get('/api/segments/customers', (request, response) => {
+    try {
+      response.json(segmentCustomerList(segmentQuery(request)));
+    } catch (error) {
+      sendError(response, error);
+    }
+  });
+
+  /** A CSV of stores and their Shopify plans, sent as the file itself. */
+  app.post('/api/segments/plans', express.text({ type: 'text/csv', limit: '20mb' }), (request, response) => {
+    try {
+      response.json(importShopPlans(typeof request.body === 'string' ? request.body : ''));
+    } catch (error) {
+      sendError(response, error);
+    }
+  });
+
+  /** The API each app serves its plans on. Its secret goes in and never comes out. */
+  app.get('/api/segments/plan-sources', (_request, response) => {
+    try {
+      const db = getDb();
+      response.json({ sources: listPlanSources(resolveScopedAppIds(db), db) });
+    } catch (error) {
+      sendError(response, error);
+    }
+  });
+
+  /** Saved only once it has answered, so a stored source is one that worked. */
+  app.put('/api/segments/plan-sources/:appId', (request, response) => {
+    const { url, secret } = (request.body ?? {}) as Record<string, unknown>;
+    const db = getDb();
+    if (!listPlanSources(resolveScopedAppIds(db), db).some((source) => source.appId === request.params.appId)) {
+      response.status(404).json({ error: `No app with id ${request.params.appId}.` });
+      return;
+    }
+    connectPlanSource(request.params.appId, {
+      url: typeof url === 'string' ? url : '',
+      secret: typeof secret === 'string' ? secret : '',
+    })
+      .then((source) => response.json(source))
+      .catch((error: unknown) => sendError(response, error));
+  });
+
+  app.delete('/api/segments/plan-sources/:appId', (request, response) => {
+    try {
+      removePlanSource(request.params.appId);
+      response.status(204).end();
     } catch (error) {
       sendError(response, error);
     }

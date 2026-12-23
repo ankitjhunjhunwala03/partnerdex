@@ -88,6 +88,35 @@ CREATE TABLE IF NOT EXISTS shops (
   myshopify_domain  TEXT
 );
 
+-- Each store's own Shopify plan, from the app's API or an imported file: no
+-- Partner API offers it. \`source\` is 'app' (the app's own
+-- database) or 'merchants' (the Partner Dashboard's CSV). See
+-- src/merchants/shopPlans.ts.
+CREATE TABLE IF NOT EXISTS shop_plans (
+  domain  TEXT PRIMARY KEY,
+  plan    TEXT NOT NULL,
+  source  TEXT NOT NULL,
+  as_of   TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS shop_plan_imports (
+  as_of   TEXT PRIMARY KEY,
+  stores  INTEGER NOT NULL
+) WITHOUT ROWID;
+
+-- The API each app serves its stores' plans on, read by the sync. \`secret\` is
+-- write-only over our own API, like the Partner token: only the hint is shown.
+CREATE TABLE IF NOT EXISTS shop_plan_sources (
+  app_id        TEXT PRIMARY KEY,
+  url           TEXT NOT NULL,
+  secret        TEXT NOT NULL,
+  secret_hint   TEXT NOT NULL,
+  attempted_at  TEXT,
+  synced_at     TEXT,
+  stores        INTEGER,
+  last_error    TEXT
+) WITHOUT ROWID;
+
 -- Raw app lifecycle events. The Partner API does not expose an event id, so the
 -- natural key below is what makes re-syncing idempotent. Empty strings rather
 -- than NULLs because SQLite treats NULLs as distinct inside a UNIQUE index.

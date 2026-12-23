@@ -68,6 +68,8 @@ export interface ShopAcquisition {
    * its session's source / medium, `(not set)` where it has none.
    */
   ga4Label: string;
+  /** The latest search among this install's visits, credited or not. */
+  search: SearchTerm | null;
 }
 
 export interface Touch {
@@ -75,6 +77,69 @@ export interface Touch {
   source: string | null;
   medium: string | null;
   campaign: string | null;
+}
+
+/** Where a search was made. */
+export type SearchChannel = 'app_store' | 'app_store_ad' | 'google_ads' | 'admin';
+
+/** A search that led to the listing. `term` is null where Shopify withholds it. */
+export interface SearchTerm {
+  channel: SearchChannel;
+  term: string | null;
+}
+
+/**
+ * What a listing URL says the merchant searched for.
+ *
+ * `surface_detail` is the merchant's own query only when `surface_type` is a
+ * search; on every other surface it is a category or a section handle, so the
+ * type is checked first. Autocomplete and the Shopify admin's search box say a
+ * search happened and not what was typed. `utm_term` is read only on a Google
+ * ad click, because Meta campaigns put ad names in the same parameter.
+ *
+ * Case and spacing are folded: "AIOD" and "aiod" are one keyword.
+ */
+export function searchTermOf(pageLocation: string | null | undefined): SearchTerm | null {
+  if (!pageLocation) return null;
+  let params: URLSearchParams;
+  try {
+    params = new URL(pageLocation).searchParams;
+  } catch {
+    return null;
+  }
+  const clean = (value: string | null): string | null =>
+    value?.trim().replace(/\s+/g, ' ').toLowerCase() || null;
+
+  const surface = params.get('surface_type');
+  if (surface === 'search') return { channel: 'app_store', term: clean(params.get('surface_detail')) };
+  if (surface === 'search_ad') return { channel: 'app_store_ad', term: clean(params.get('surface_detail')) };
+
+  if (params.get('st_campaign') === 'admin-search') return { channel: 'admin', term: null };
+  if (params.get('st_source') === 'autocomplete') return { channel: 'app_store', term: null };
+
+  if (params.get('utm_source')?.toLowerCase() === 'google' || params.has('gclid')) {
+    const term = clean(params.get('utm_term'));
+    // `{keyword}` is a tracking template Google never filled in.
+    if (term && !/^\{.*\}$/.test(term)) return { channel: 'google_ads', term };
+  }
+  return null;
+}
+
+/** The latest visit that names a keyword, else the latest that was a search at all. */
+function latestSearch(
+  visits: Array<{ occurredAt: string; pageLocation: string | null }>,
+): SearchTerm | null {
+  let best: { at: string; search: SearchTerm } | null = null;
+  for (const visit of visits) {
+    const search = searchTermOf(visit.pageLocation);
+    if (!search) continue;
+    const named = search.term !== null;
+    const bestNamed = best !== null && best.search.term !== null;
+    if (!best || (named && !bestNamed) || (named === bestNamed && visit.occurredAt > best.at)) {
+      best = { at: visit.occurredAt, search };
+    }
+  }
+  return best?.search ?? null;
 }
 
 function isDirect(touch: Touch): boolean {
@@ -228,6 +293,8 @@ export interface AcquisitionOptions {
   /** Latest install to consider. Exclusive. */
   to: string;
   windowDays?: number;
+  /** Only this shop's installs. */
+  shopId?: string;
 }
 
 /**
@@ -266,6 +333,7 @@ export function shopAcquisitions(
            FROM listing_installs
           WHERE app_id IN (${placeholders})
             AND installed_at >= ? AND installed_at < ?
+            ${options.shopId ? 'AND shop_id = ?' : ''}
           GROUP BY app_id, shop_id
        ),
        first_install AS (
@@ -300,17 +368,25 @@ export function shopAcquisitions(
           AND e.occurred_at >= strftime('%Y-%m-%dT%H:%M:%fZ', b.installed_at, ?)
         ORDER BY f.installed_at, f.shop_id`,
     )
-    .all(...appIds, options.from, options.to, `-${windowDays} days`) as CandidateRow[];
+    .all(
+      ...appIds,
+      options.from,
+      options.to,
+      ...(options.shopId ? [options.shopId] : []),
+      `-${windowDays} days`,
+    ) as CandidateRow[];
 
-  const byShop = new Map<string, { row: CandidateRow; touches: Touch[] }>();
+  type Visit = { occurredAt: string; pageLocation: string | null };
+  const byShop = new Map<string, { row: CandidateRow; touches: Touch[]; visits: Visit[] }>();
   for (const row of rows) {
     const key = `${row.app_id}:${row.shop_id}`;
     let entry = byShop.get(key);
     if (!entry) {
-      entry = { row, touches: [] };
+      entry = { row, touches: [], visits: [] };
       byShop.set(key, entry);
     }
     if (row.occurred_at) {
+      entry.visits.push({ occurredAt: row.occurred_at, pageLocation: row.page_location });
       entry.touches.push(
         resolveTouch({
           occurredAt: row.occurred_at,
@@ -324,7 +400,7 @@ export function shopAcquisitions(
     }
   }
 
-  return [...byShop.values()].map(({ row, touches }) => {
+  return [...byShop.values()].map(({ row, touches, visits }) => {
     // GA4's `(not set)` on the install is no answer at all; `(direct)` is an
     // answer, but one the listing visits can usually say more about.
     const installTouch: Touch | null =
@@ -350,6 +426,7 @@ export function shopAcquisitions(
       campaign: touch?.campaign ?? null,
       visitedAt: touch?.occurredAt ?? null,
       ga4Label: `${row.install_source ?? NOT_SET} / ${row.install_medium ?? NOT_SET}`,
+      search: latestSearch(visits),
     };
   });
 }
@@ -488,7 +565,7 @@ interface ShopOutcomeRow {
   mrr: number;
 }
 
-interface PartnerInstallRow {
+export interface PartnerInstallRow {
   app_id: string;
   shop_id: string;
   installed_at: string;
@@ -522,7 +599,7 @@ function shiftIso(iso: string, seconds: number): string {
  * subscriptions alone reported zero for every channel of an app whose plans are
  * zero-priced and billed through usage.
  */
-function shopOutcomes(db: Db, keys: string[], now: Date): Map<string, ShopOutcomeRow> {
+export function shopOutcomes(db: Db, keys: string[], now: Date): Map<string, ShopOutcomeRow> {
   const outcomes = new Map<string, ShopOutcomeRow>();
   if (keys.length === 0) return outcomes;
 
@@ -635,7 +712,7 @@ function touchesBefore(
   anonymousId: string,
   installedAt: string,
   windowDays: number,
-): Touch[] {
+): { touches: Touch[]; search: SearchTerm | null } {
   const rows = db
     .prepare(
       `SELECT occurred_at, source, medium, campaign, page_location, page_referrer
@@ -649,16 +726,90 @@ function touchesBefore(
       shiftIso(installedAt, CLICK_MATCH_AFTER_SECONDS),
       shiftIso(installedAt, -windowDays * 86_400),
     ) as TouchRow[];
-  return rows.map((row) =>
-    resolveTouch({
-      occurredAt: row.occurred_at,
-      source: row.source,
-      medium: row.medium,
-      campaign: row.campaign,
-      pageLocation: row.page_location,
-      pageReferrer: row.page_referrer,
-    }),
-  );
+  return {
+    touches: rows.map((row) =>
+      resolveTouch({
+        occurredAt: row.occurred_at,
+        source: row.source,
+        medium: row.medium,
+        campaign: row.campaign,
+        pageLocation: row.page_location,
+        pageReferrer: row.page_referrer,
+      }),
+    ),
+    search: latestSearch(
+      rows.map((row) => ({ occurredAt: row.occurred_at, pageLocation: row.page_location })),
+    ),
+  };
+}
+
+export interface PlacedInstall {
+  install: PartnerInstallRow;
+  kind: ChannelKind;
+  touch: Touch | null;
+  by: MatchMethod | null;
+  search: SearchTerm | null;
+}
+
+/** Places each install by the first match that works: GA4's cookie, then click timing. */
+function placeInstalls(
+  db: Db,
+  installs: PartnerInstallRow[],
+  ga4: Map<string, ShopAcquisition>,
+  windowDays: number,
+): PlacedInstall[] {
+  const unplaced = installs.filter((install) => !ga4.get(`${install.app_id} ${install.shop_id}`)?.source);
+  const byTiming = browsersByTiming(db, unplaced);
+
+  return installs.map((install) => {
+    const key = `${install.app_id} ${install.shop_id}`;
+    const seen = ga4.get(key);
+    if (seen?.source) {
+      return {
+        install,
+        kind: 'traced',
+        by: 'ga4',
+        touch: { occurredAt: seen.visitedAt!, source: seen.source, medium: seen.medium, campaign: seen.campaign },
+        search: seen.search,
+      };
+    }
+    const browser = byTiming.get(key);
+    const before = browser
+      ? touchesBefore(db, install.app_id, browser, install.installed_at, windowDays)
+      : null;
+    const touch = before ? creditedTouch(before.touches) : null;
+    if (touch?.source) return { install, kind: 'traced', by: 'timing', touch, search: before!.search };
+    return { install, kind: seen ? 'no_visit' : 'not_recorded', by: null, touch: null, search: null };
+  });
+}
+
+/**
+ * Where one install came from, on its own rather than as part of a range.
+ *
+ * For a list of installs spread over years — the stores that uninstalled this
+ * week — where "the shop's first install in the range" would credit a returning
+ * merchant's old visit. GA4's record is looked for within a day of the Partner
+ * API's, the same slack `acquisitionSummary` allows.
+ */
+export function placeInstall(
+  install: PartnerInstallRow,
+  db: Db = getDb(),
+  windowDays = ACQUISITION_WINDOW_DAYS,
+): PlacedInstall {
+  const ga4 = new Map<string, ShopAcquisition>();
+  for (const shop of shopAcquisitions(
+    [install.app_id],
+    {
+      from: shiftIso(install.installed_at, -86_400),
+      to: shiftIso(install.installed_at, 86_400),
+      windowDays,
+      shopId: install.shop_id,
+    },
+    db,
+  )) {
+    ga4.set(`${shop.appId} ${shop.shopId}`, shop);
+  }
+  return placeInstalls(db, [install], ga4, windowDays)[0]!;
 }
 
 /**
@@ -719,28 +870,7 @@ export function acquisitionSummary(
     ga4.set(`${shop.appId} ${shop.shopId}`, shop);
   }
 
-  const unplaced = installs.filter((install) => !ga4.get(`${install.app_id} ${install.shop_id}`)?.source);
-  const byTiming = browsersByTiming(db, unplaced);
-
-  type Placed = { install: PartnerInstallRow; kind: ChannelKind; touch: Touch | null; by: MatchMethod | null };
-  const placed: Placed[] = installs.map((install) => {
-    const key = `${install.app_id} ${install.shop_id}`;
-    const seen = ga4.get(key);
-    if (seen?.source) {
-      return {
-        install,
-        kind: 'traced',
-        by: 'ga4',
-        touch: { occurredAt: seen.visitedAt!, source: seen.source, medium: seen.medium, campaign: seen.campaign },
-      };
-    }
-    const browser = byTiming.get(key);
-    const touch = browser
-      ? creditedTouch(touchesBefore(db, install.app_id, browser, install.installed_at, windowDays))
-      : null;
-    if (touch?.source) return { install, kind: 'traced', by: 'timing', touch };
-    return { install, kind: seen ? 'no_visit' : 'not_recorded', by: null, touch: null };
-  });
+  const placed = placeInstalls(db, installs, ga4, windowDays);
 
   const outcomes = shopOutcomes(
     db,

@@ -100,6 +100,7 @@ export interface PageSpec {
     | 'listings'
     | 'plan-intervals'
     | 'funnel'
+    | 'segments'
     | 'bigquery'
     | 'organizations'
     // The affiliate program: five views over one set of source tables, none of
@@ -472,6 +473,17 @@ const FUNNEL: PageSpec = {
   defaults: { granularity: 'day', period: 'last_30_days' },
 };
 
+const SEGMENTS: PageSpec = {
+  id: 'segments',
+  label: 'Segments',
+  title: 'Segments',
+  blurb: 'Who installed, who left and who paid, by source, keyword and Shopify plan.',
+  kind: 'segments',
+  cards: [],
+  // No range: the page always reads the last 24 hours, 7 days and 30 days side by side.
+  filters: ['org', 'app'],
+};
+
 const LISTINGS: PageSpec = {
   id: 'listings',
   label: 'App listings',
@@ -612,7 +624,7 @@ export function infoFor(card: CardSpec): string | undefined {
 
 export const NAV: NavGroup[] = [
   { label: '', pages: [OVERVIEW, CUSTOMERS] },
-  { label: 'Reports', pages: [REVENUE, SUBSCRIPTIONS, CHURN, RETENTION, FUNNEL, REVIEWS] },
+  { label: 'Reports', pages: [REVENUE, SUBSCRIPTIONS, CHURN, RETENTION, FUNNEL, SEGMENTS, REVIEWS] },
   { label: 'Affiliates', pages: [AFFILIATE_PROGRAMS, AFFILIATES, REFERRALS, CLAIMS, PAYOUTS] },
   { label: 'Settings', pages: [ORGANIZATIONS, LISTINGS, PLAN_INTERVALS, BIGQUERY, NOTIFICATIONS] },
 ];
