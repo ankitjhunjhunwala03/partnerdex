@@ -191,12 +191,13 @@ Since the Partner API does not include review data, PartnerDex crawls the public
 
 ### Shopify Plans
 The Partner API does not include a store's own Shopify plan, so **Segments → Shopify plan** reads it from your apps.
-- **From an app's API:** connect each app on that page with an address and a secret. PartnerDex reads it at most hourly, as part of the sync. If an app cannot be reached, its last known plans stay. The endpoint answers:
+- **From an app's API:** connect each app on that page with an address and a secret. Every sync asks for the stores that changed since the last one, and once a day for all of them. If an app cannot be reached, its last known plans stay. The endpoint answers:
   ```
-  GET <address>?cursor=<next_cursor>      Authorization: Bearer <secret>
-  { "shops": [{ "domain": "example.myshopify.com", "plan": "Grow", "uninstalled_at": null }], "next_cursor": null }
+  GET <address>?updated_since=<as_of>&cursor=<next_cursor>      Authorization: Bearer <secret>
+  { "shops": [{ "domain": "example.myshopify.com", "plan": "Grow", "uninstalled_at": null }],
+    "as_of": "2026-12-23T10:00:00Z", "next_cursor": null }
   ```
-  Include stores that have uninstalled, or uninstalls cannot be split by plan. The secret needs at least 16 characters, and the address must be `https://`.
+  `as_of` is the server's time before it read, and PartnerDex sends it back as `updated_since`. Without it, every sync reads every store. Include stores that have uninstalled, or uninstalls cannot be split by plan. The secret needs at least 16 characters, and the address must be `https://`.
 - **From a file:** a CSV of your app's database with the columns `myshopifyDomain` and `plan_publicDisplayName`, or the Partner Dashboard's *Export current merchants* file, which leaves out stores that have uninstalled.
 
 ### Install Funnel and BigQuery

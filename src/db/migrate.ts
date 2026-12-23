@@ -517,6 +517,17 @@ export const MIGRATIONS: Migration[] = [
       }
     },
   },
+  /* Shopify plans are read from an app as changes since the last read. */
+  {
+    version: 13,
+    up: (db) => {
+      const sources = columns(db, 'shop_plan_sources');
+      if (sources.size === 0) return;
+      for (const name of ['read_to', 'full_at']) {
+        if (!sources.has(name)) db.exec(`ALTER TABLE shop_plan_sources ADD COLUMN ${name} TEXT`);
+      }
+    },
+  },
 ];
 
 export function readUserVersion(db: Db): number {

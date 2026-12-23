@@ -421,7 +421,7 @@ function PlanSourceItem({
     <li>
       <strong>{source.appName ?? source.appId}</strong>{' '}
       {source.url
-        ? `Connected. ${count(source.stores ?? 0)} stores read ${formatDateTime(source.syncedAt!)}; checked hourly while syncing. `
+        ? `Connected, ${count(source.stores ?? 0)} stores. Last checked ${formatDateTime(source.syncedAt!)}; every sync picks up changes. `
         : 'Not connected. '}
       <button type="button" className="segment-more" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         {open ? 'Cancel' : source.url ? 'Edit' : 'Connect'}

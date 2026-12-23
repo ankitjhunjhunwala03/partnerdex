@@ -6,16 +6,21 @@ import { saveShopPlans, type ShopPlan } from './shopPlans.js';
  * Reads store plans from an API each app serves over its own database, since
  * the Partner API has none:
  *
- *   GET <url>?cursor=…    Authorization: Bearer <secret>
- *   { "shops": [{ "domain", "plan", "uninstalled_at" }], "next_cursor" }
+ *   GET <url>?updated_since=…&cursor=…    Authorization: Bearer <secret>
+ *   { "shops": [{ "domain", "plan", "uninstalled_at" }], "as_of", "next_cursor" }
+ *
+ * Each sync asks only for the stores that changed since the `as_of` it was last
+ * given, and once a day for all of them, in case a change was missed. An app
+ * that sends no `as_of` is read whole every time.
  *
  * A store that has left is dated by `uninstalled_at`. The app stopped hearing
  * about it then, so its plan must not pass for current where another app still
  * has the store.
  */
 
-/** Plans move slowly; the sync runs every few minutes. */
-const EVERY_MS = 60 * 60 * 1000;
+const FULL_EVERY_MS = 24 * 60 * 60 * 1000;
+/** Asked for again each time, for a save that was still being committed at the last read. */
+const OVERLAP_MS = 5 * 60 * 1000;
 const TIMEOUT_MS = 30_000;
 const MAX_PAGES = 1_000;
 
@@ -32,6 +37,7 @@ export interface PlanSourceView {
 
 export interface PlanSyncResult {
   apps: string[];
+  /** Stores read, which on most syncs is only the ones that changed. */
   stores: number;
   failed: Array<{ appId: string; reason: string }>;
 }
@@ -40,7 +46,8 @@ interface SourceRow {
   app_id: string;
   url: string;
   secret: string;
-  attempted_at: string | null;
+  read_to: string | null;
+  full_at: string | null;
 }
 
 export function listPlanSources(appIds: string[], db: Db = getDb()): PlanSourceView[] {
@@ -73,7 +80,13 @@ function checkUrl(raw: string): URL {
   return url;
 }
 
-async function fetchPage(url: URL, secret: string): Promise<{ shops: ShopPlan[]; next: string | null }> {
+interface Page {
+  shops: ShopPlan[];
+  asOf: string | null;
+  next: string | null;
+}
+
+async function fetchPage(url: URL, secret: string): Promise<Page> {
   let response: Response;
   try {
     response = await fetch(url, {
@@ -97,7 +110,11 @@ async function fetchPage(url: URL, secret: string): Promise<{ shops: ShopPlan[];
   }
   if (!response.ok) throw new MetricRequestError(`The app answered ${response.status}.`, 502);
 
-  const body = (await response.json().catch(() => null)) as { shops?: unknown; next_cursor?: unknown } | null;
+  const body = (await response.json().catch(() => null)) as {
+    shops?: unknown;
+    as_of?: unknown;
+    next_cursor?: unknown;
+  } | null;
   if (!body || !Array.isArray(body.shops)) {
     throw new MetricRequestError('That address did not answer with a list of stores.', 502);
   }
@@ -112,16 +129,32 @@ async function fetchPage(url: URL, secret: string): Promise<{ shops: ShopPlan[];
       ...(Number.isNaN(left) ? {} : { asOf: new Date(Math.min(left, now)).toISOString() }),
     });
   }
-  return { shops, next: typeof body.next_cursor === 'string' && body.next_cursor ? body.next_cursor : null };
+  const asOf = typeof body.as_of === 'string' ? Date.parse(body.as_of) : NaN;
+  return {
+    shops,
+    asOf: Number.isNaN(asOf) ? null : new Date(asOf).toISOString(),
+    next: typeof body.next_cursor === 'string' && body.next_cursor ? body.next_cursor : null,
+  };
 }
 
-/** Every page, before any of it is saved, so a failure half way changes nothing. */
-async function fetchPlans(address: string, secret: string): Promise<ShopPlan[]> {
+/**
+ * Every page, before any of it is saved, so a failure half way changes nothing.
+ * `readTo` is the first page's time: a change made during the rest is then asked
+ * for again.
+ */
+async function fetchPlans(
+  address: string,
+  secret: string,
+  since: string | null = null,
+): Promise<{ plans: ShopPlan[]; readTo: string | null }> {
   const url = checkUrl(address);
+  if (since) url.searchParams.set('updated_since', new Date(Date.parse(since) - OVERLAP_MS).toISOString());
+  let readTo: string | null = null;
   const plans: ShopPlan[] = [];
   const seen = new Set<string>();
   for (;;) {
-    const { shops, next } = await fetchPage(url, secret);
+    const { shops, asOf, next } = await fetchPage(url, secret);
+    if (seen.size === 0) readTo = asOf;
     plans.push(...shops);
     if (!next) break;
     if (seen.has(next) || seen.size >= MAX_PAGES) {
@@ -130,8 +163,8 @@ async function fetchPlans(address: string, secret: string): Promise<ShopPlan[]> 
     seen.add(next);
     url.searchParams.set('cursor', next);
   }
-  if (plans.length === 0) throw new MetricRequestError('The app answered with no stores.', 502);
-  return plans;
+  if (plans.length === 0 && !since) throw new MetricRequestError('The app answered with no stores.', 502);
+  return { plans, readTo };
 }
 
 /**
@@ -153,18 +186,18 @@ export async function connectPlanSource(
     throw new MetricRequestError('The secret must be at least 16 characters, with no spaces.');
   }
 
-  const plans = await fetchPlans(url.href, secret);
+  const { plans, readTo } = await fetchPlans(url.href, secret);
   const now = new Date().toISOString();
   db.transaction(() => {
     const { stores } = saveShopPlans(plans, 'app', now, db);
     db.prepare(
-      `INSERT INTO shop_plan_sources (app_id, url, secret, secret_hint, attempted_at, synced_at, stores)
-       VALUES (@appId, @url, @secret, @hint, @now, @now, @stores)
+      `INSERT INTO shop_plan_sources (app_id, url, secret, secret_hint, synced_at, read_to, full_at, stores)
+       VALUES (@appId, @url, @secret, @hint, @now, @readTo, @now, @stores)
        ON CONFLICT (app_id) DO UPDATE SET
          url = excluded.url, secret = excluded.secret, secret_hint = excluded.secret_hint,
-         attempted_at = excluded.attempted_at, synced_at = excluded.synced_at,
+         synced_at = excluded.synced_at, read_to = excluded.read_to, full_at = excluded.full_at,
          stores = excluded.stores, last_error = NULL`,
-    ).run({ appId, url: url.href, secret, hint: secret.slice(-4), now, stores });
+    ).run({ appId, url: url.href, secret, hint: secret.slice(-4), now, readTo, stores });
   })();
   return listPlanSources([appId], db)[0]!;
 }
@@ -174,7 +207,7 @@ export function removePlanSource(appId: string, db: Db = getDb()): void {
   db.prepare('DELETE FROM shop_plan_sources WHERE app_id = ?').run(appId);
 }
 
-/** Reads each connected app at most hourly. An app that fails keeps its last known plans. */
+/** Reads what changed in each connected app. One that fails keeps its last known plans. */
 export async function syncPlanSources(
   db: Db,
   appIds: string[],
@@ -183,37 +216,37 @@ export async function syncPlanSources(
   const now = options.now ?? new Date();
   const at = now.toISOString();
   const result: PlanSyncResult = { apps: [], stores: 0, failed: [] };
-  const sources = (db.prepare('SELECT * FROM shop_plan_sources ORDER BY app_id').all() as SourceRow[]).filter(
-    (source) =>
-      appIds.includes(source.app_id) &&
-      (options.force || !source.attempted_at || now.getTime() - Date.parse(source.attempted_at) >= EVERY_MS),
+  const sources = (db.prepare('SELECT * FROM shop_plan_sources ORDER BY app_id').all() as SourceRow[]).filter((source) =>
+    appIds.includes(source.app_id),
   );
 
   // Matched on the address too: the source may have been changed or removed
   // while its old address was being read.
-  const record = db.prepare(
+  const succeeded = db.prepare(
     `UPDATE shop_plan_sources
-        SET attempted_at = @at, last_error = @error,
-            synced_at = CASE WHEN @error IS NULL THEN @at ELSE synced_at END,
-            stores = COALESCE(@stores, stores)
+        SET synced_at = @at, last_error = NULL, read_to = @readTo,
+            full_at = CASE WHEN @full THEN @at ELSE full_at END,
+            stores = CASE WHEN @full THEN @stores ELSE stores END
       WHERE app_id = @appId AND url = @url`,
   );
-  for (const { app_id: appId, url, secret } of sources) {
+  const failed = db.prepare('UPDATE shop_plan_sources SET last_error = @reason WHERE app_id = @appId AND url = @url');
+  for (const { app_id: appId, url, secret, read_to: lastRead, full_at: fullAt } of sources) {
+    const full = options.force || !lastRead || !fullAt || now.getTime() - Date.parse(fullAt) >= FULL_EVERY_MS;
     try {
-      const plans = await fetchPlans(url, secret);
-      const { stores } = saveShopPlans(plans, 'app', at, db);
-      record.run({ appId, url, at, error: null, stores });
+      const { plans, readTo } = await fetchPlans(url, secret, full ? null : lastRead);
+      const stores = plans.length > 0 ? saveShopPlans(plans, 'app', at, db).stores : 0;
+      succeeded.run({ appId, url, at, readTo, full: full ? 1 : 0, stores });
       result.apps.push(appId);
       result.stores += stores;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      record.run({ appId, url, at, error: reason, stores: null });
+      failed.run({ appId, url, reason });
       result.failed.push({ appId, reason });
       options.onProgress?.(`Shopify plans (${appId}): ${reason}`);
     }
   }
   if (result.stores > 0) {
-    options.onProgress?.(`Shopify plans: ${result.stores} store(s) from ${result.apps.length} app(s).`);
+    options.onProgress?.(`Shopify plans: ${result.stores} store(s) read from ${result.apps.length} app(s).`);
   }
   return result;
 }

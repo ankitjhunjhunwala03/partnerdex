@@ -111,8 +111,10 @@ CREATE TABLE IF NOT EXISTS shop_plan_sources (
   url           TEXT NOT NULL,
   secret        TEXT NOT NULL,
   secret_hint   TEXT NOT NULL,
-  attempted_at  TEXT,
   synced_at     TEXT,
+  -- The app's own clock at the last read, and when every store was last read.
+  read_to       TEXT,
+  full_at       TEXT,
   stores        INTEGER,
   last_error    TEXT
 ) WITHOUT ROWID;

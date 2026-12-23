@@ -16,6 +16,8 @@ let url: string;
 let requests: IncomingMessage[];
 /** What the stand-in app answers, page by page. */
 let pages: Shop[][];
+/** When the stand-in app says it was read; null for one that does not say. */
+let asOf: string | null;
 let answer: ((response: ServerResponse) => void) | null;
 
 beforeEach(async () => {
@@ -24,6 +26,7 @@ beforeEach(async () => {
   getDb().prepare(`INSERT INTO apps (id, name, discovered_at) VALUES (?, 'App One', '2024-01-01')`).run(APP_ID);
   requests = [];
   answer = null;
+  asOf = '2026-01-01T10:00:00.000Z';
   pages = [[{ domain: 'a.myshopify.com', plan: 'Basic' }]];
   server = createServer((request, response) => {
     requests.push(request);
@@ -34,7 +37,7 @@ beforeEach(async () => {
     }
     const page = Number(new URL(request.url!, 'http://x').searchParams.get('cursor') ?? 0);
     response.setHeader('content-type', 'application/json');
-    response.end(JSON.stringify({ shops: pages[page], next_cursor: page + 1 < pages.length ? String(page + 1) : null }));
+    response.end(JSON.stringify({ shops: pages[page], ...(asOf ? { as_of: asOf } : {}), next_cursor: page + 1 < pages.length ? String(page + 1) : null }));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/plans`;
@@ -46,6 +49,7 @@ const plans = () =>
     (getDb().prepare('SELECT domain, plan FROM shop_plans').all() as Shop[]).map((row) => [row.domain, row.plan]),
   );
 const connect = (input = { url, secret: SECRET }) => connectPlanSource(APP_ID, input);
+const lastQuery = () => new URL(requests.at(-1)!.url!, 'http://x').searchParams;
 const later = (minutes: number) => new Date(Date.now() + minutes * 60_000);
 
 describe('plan sources: connecting', () => {
@@ -83,12 +87,38 @@ describe('plan sources: connecting', () => {
 });
 
 describe('plan sources: syncing', () => {
-  it('reads again after an hour, and picks up a changed plan', async () => {
+  it('asks each sync only for what changed since the app’s own last answer', async () => {
+    pages[0]!.push({ domain: 'b.myshopify.com', plan: 'Grow' });
     await connect();
-    pages = [[{ domain: 'a.myshopify.com', plan: 'Advanced' }]];
-    assert.deepEqual((await syncPlanSources(getDb(), [APP_ID], { now: later(59) })).apps, []);
-    assert.deepEqual((await syncPlanSources(getDb(), [APP_ID], { now: later(61) })).apps, [APP_ID]);
-    assert.deepEqual(plans(), { 'a.myshopify.com': 'Advanced' });
+    assert.equal(lastQuery().get('updated_since'), null);
+
+    pages = [[{ domain: 'a.myshopify.com', plan: 'Advanced' }], []];
+    asOf = '2026-01-01T10:05:00.000Z';
+    const result = await syncPlanSources(getDb(), [APP_ID], { now: later(5) });
+    assert.equal(result.stores, 1);
+    // Five minutes before the last answer, on every page.
+    assert.ok(requests.slice(-2).every((request) => request.url!.includes('updated_since=2026-01-01T09%3A55%3A00.000Z')));
+    assert.deepEqual(plans(), { 'a.myshopify.com': 'Advanced', 'b.myshopify.com': 'Grow' });
+    assert.equal(listPlanSources([APP_ID])[0]!.stores, 2, 'the count is still of every store');
+
+    pages = [[]];
+    assert.deepEqual((await syncPlanSources(getDb(), [APP_ID], { now: later(10) })).failed, []);
+    assert.equal(lastQuery().get('updated_since'), '2026-01-01T10:00:00.000Z');
+  });
+
+  it('reads every store once a day, on a full sync, and from an app that gives no time', async () => {
+    await connect();
+    await syncPlanSources(getDb(), [APP_ID], { now: later(24 * 60 - 1) });
+    assert.notEqual(lastQuery().get('updated_since'), null);
+    await syncPlanSources(getDb(), [APP_ID], { now: later(24 * 60 + 1) });
+    assert.equal(lastQuery().get('updated_since'), null);
+    await syncPlanSources(getDb(), [APP_ID], { now: later(24 * 60 + 2), force: true });
+    assert.equal(lastQuery().get('updated_since'), null);
+
+    asOf = null;
+    await syncPlanSources(getDb(), [APP_ID], { now: later(24 * 60 + 3) });
+    await syncPlanSources(getDb(), [APP_ID], { now: later(24 * 60 + 4) });
+    assert.equal(lastQuery().get('updated_since'), null);
   });
 
   it('keeps the last plans when the app is down, says so, and recovers', async () => {
@@ -100,7 +130,10 @@ describe('plan sources: syncing', () => {
     assert.match(listPlanSources([APP_ID])[0]!.lastError!, /500/);
 
     answer = null;
+    asOf = '2026-01-01T12:00:00.000Z';
     await syncPlanSources(getDb(), [APP_ID], { now: later(122) });
+    // Nothing that changed while it was down is skipped.
+    assert.equal(lastQuery().get('updated_since'), '2026-01-01T09:55:00.000Z');
     assert.equal(listPlanSources([APP_ID])[0]!.lastError, null);
   });
 
