@@ -277,6 +277,54 @@ describe('segments: customer lists', () => {
     assert.equal(store?.keyword, 'discount');
   });
 
+  it('splits every row by Shopify plan, and lists the stores behind each figure', () => {
+    seed(
+      [{ chargeRef: '1', shopId: '1', amount: 10, activatedAt: '2024-05-30T00:00:00Z', firstSaleAt: '2024-05-31T00:00:00Z' }],
+      {
+        installs: [
+          { shopId: '1', at: '2024-05-30T00:00:00Z' },
+          { shopId: '2', at: '2024-05-30T00:00:00Z' },
+          { shopId: '3', at: '2024-05-30T00:00:00Z' },
+          { shopId: '4', at: '2024-05-12T00:00:00Z' },
+        ],
+        uninstalls: [{ shopId: '3', at: '2024-05-30T01:00:00Z' }],
+      },
+    );
+    for (const id of ['1', '2', '3']) {
+      visitAndInstall(id, '2024-05-30T00:00:00Z', 'surface_type=search&surface_detail=discount');
+    }
+    importShopPlans(merchants('2024-05-31', { 1: 'Plus', 2: 'Plus', 3: 'Basic' }));
+
+    const discount = rowOf('keyword', 'keyword:app_store:discount')!;
+    assert.equal(discount.plans['plan:Plus']!['30d'].installs, 2);
+    assert.equal(discount.plans['plan:Plus']!['30d'].converted, 1);
+    assert.equal(discount.plans['plan:Basic']!['30d'].sameDay, 1);
+    assert.equal(discount.plans['no_plan'], undefined);
+    assert.deepEqual(report('source').plans.map((plan) => plan.label), ['Basic', 'Plus', 'Shopify plan not known']);
+
+    for (const dimension of ['source', 'keyword'] as const) {
+      const built = report(dimension);
+      for (const { key: window } of SEGMENT_WINDOWS) {
+        for (const measure of SEGMENT_MEASURES) {
+          for (const row of built.rows) {
+            let sum = 0;
+            for (const plan of built.plans) {
+              const value = row.plans[plan.key]?.[window][measure] ?? 0;
+              const query = { dimension, measure, window, segment: row.key, plan: plan.key };
+              assert.equal(segmentCustomers(getDb(), [APP_ID], query, NOW).length, value);
+              sum += value;
+            }
+            assert.equal(sum, row.windows[window][measure]);
+          }
+          for (const plan of built.plans) {
+            const down = built.rows.reduce((sum, row) => sum + (row.plans[plan.key]?.[window][measure] ?? 0), 0);
+            assert.equal(down, plan.windows[window][measure]);
+          }
+        }
+      }
+    }
+  });
+
   it('serves both routes, and refuses what it does not know', async () => {
     seed([], { installs: [{ shopId: '1', at: '2024-05-30T00:00:00Z' }] });
     const server = createApp().listen(0);

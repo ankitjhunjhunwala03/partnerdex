@@ -751,7 +751,11 @@ export interface SegmentRow {
   /** False for installs with no answer for this dimension. */
   known: boolean;
   windows: Record<SegmentWindow, SegmentCounts>;
+  /** The same counts split by Shopify plan, by plan key. Plans with none are left out. */
+  plans: Record<string, Record<SegmentWindow, SegmentCounts>>;
 }
+
+export type SegmentPlan = Omit<SegmentRow, 'plans'>;
 
 export interface SegmentReport {
   dimension: SegmentDimension;
@@ -759,6 +763,8 @@ export interface SegmentReport {
   windows: Array<{ key: SegmentWindow; label: string }>;
   rows: SegmentRow[];
   totals: Record<SegmentWindow, SegmentCounts>;
+  /** The plans rows are split by, in display order, each with its totals. */
+  plans: SegmentPlan[];
   /** The moment the newest imported plan file describes; null before the first. */
   plansAsOf: string | null;
 }
@@ -825,6 +831,8 @@ export const fetchSegmentCustomers = (options: {
   window: SegmentWindow;
   /** A row's key; omitted for the whole column. */
   segment?: string;
+  /** A plan's key; omitted for every plan. */
+  plan?: string;
   asOf: string;
 }): Promise<{ customers: SegmentCustomer[] }> => {
   const params = segmentParams(options);
@@ -832,6 +840,7 @@ export const fetchSegmentCustomers = (options: {
   params.set('window', options.window);
   params.set('asOf', options.asOf);
   if (options.segment) params.set('segment', options.segment);
+  if (options.plan) params.set('plan', options.plan);
   return getJson<{ customers: SegmentCustomer[] }>(`/api/segments/customers?${params.toString()}`);
 };
 

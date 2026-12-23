@@ -53,6 +53,8 @@ export interface SegmentRow {
   /** False for the remainder: installs with no answer for this dimension. */
   known: boolean;
   windows: Record<SegmentWindow, SegmentCounts>;
+  /** The same counts split by the stores' Shopify plan, by plan key. Plans with none are left out. */
+  plans: Record<string, Record<SegmentWindow, SegmentCounts>>;
 }
 
 export interface SegmentReport {
@@ -61,6 +63,8 @@ export interface SegmentReport {
   windows: Array<{ key: SegmentWindow; label: string }>;
   rows: SegmentRow[];
   totals: Record<SegmentWindow, SegmentCounts>;
+  /** Every plan the rows are split by, in the order to show them, with its own totals. */
+  plans: Array<Segment & { windows: Record<SegmentWindow, SegmentCounts> }>;
   /** The moment the newest imported plan file describes; null before the first. */
   plansAsOf: string | null;
 }
@@ -79,7 +83,7 @@ export interface SegmentCustomer {
   plan: string | null;
 }
 
-interface Segment {
+export interface Segment {
   key: string;
   label: string;
   detail: string | null;
@@ -132,6 +136,24 @@ const PLAN_DETAIL: Record<string, string> = {
   [TRIAL_PLAN]: 'On Shopify’s own free trial.',
   [OTHER_PLAN]: 'Starter, nonprofit, Shopify staff and custom plans.',
 };
+
+/** Smallest plan first, then what is not a paid plan. A name not listed follows them. */
+const PLAN_ORDER = [
+  'Basic',
+  'Grow',
+  'Advanced',
+  'Plus',
+  TRIAL_PLAN,
+  DEVELOPMENT_PLAN,
+  INACTIVE_PLAN,
+  OTHER_PLAN,
+];
+
+function planRank(plan: Segment): number {
+  if (!plan.known) return PLAN_ORDER.length + 1;
+  const at = PLAN_ORDER.indexOf(plan.label);
+  return at === -1 ? PLAN_ORDER.length : at;
+}
 
 function planSegment(plan: string | undefined): Segment {
   if (!plan) return UNKNOWN_PLAN;
@@ -328,6 +350,7 @@ export function buildSegments(
 ): SegmentReport {
   const records = loadRecords(db, appIds, now);
   const rows = new Map<string, SegmentRow>();
+  const plans = new Map<string, SegmentReport['plans'][number]>();
   const totals = perWindow(noCounts);
 
   for (const { key: window } of SEGMENT_WINDOWS) {
@@ -336,9 +359,17 @@ export function buildSegments(
         const segment = record.segments[dimension];
         let row = rows.get(segment.key);
         if (!row) {
-          row = { ...segment, windows: perWindow(noCounts) };
+          row = { ...segment, windows: perWindow(noCounts), plans: {} };
           rows.set(segment.key, row);
         }
+        const planOf = record.segments.plan;
+        let plan = plans.get(planOf.key);
+        if (!plan) {
+          plan = { ...planOf, windows: perWindow(noCounts) };
+          plans.set(planOf.key, plan);
+        }
+        (row.plans[planOf.key] ??= perWindow(noCounts))[window][measure] += 1;
+        plan.windows[window][measure] += 1;
         row.windows[window][measure] += 1;
         totals[window][measure] += 1;
       }
@@ -358,6 +389,7 @@ export function buildSegments(
         a.label.localeCompare(b.label),
     ),
     totals,
+    plans: [...plans.values()].sort((a, b) => planRank(a) - planRank(b) || a.label.localeCompare(b.label)),
     plansAsOf: shopPlansAsOf(db),
   };
 }
@@ -368,6 +400,8 @@ export interface SegmentCustomerQuery {
   window: SegmentWindow;
   /** A row's key, or undefined for every store in the measure. */
   segment?: string;
+  /** A plan's key, to list only the row's stores on that Shopify plan. */
+  plan?: string;
 }
 
 export function segmentCustomers(
@@ -377,7 +411,9 @@ export function segmentCustomers(
   now: Date,
 ): SegmentCustomer[] {
   const chosen = recordsFor(loadRecords(db, appIds, now), query.measure, query.window, now).filter(
-    (record) => query.segment === undefined || record.segments[query.dimension].key === query.segment,
+    ({ segments }) =>
+      (query.segment === undefined || segments[query.dimension].key === query.segment) &&
+      (query.plan === undefined || segments.plan.key === query.plan),
   );
   const shop = db.prepare('SELECT name, myshopify_domain AS domain FROM shops WHERE id = ?');
   const app = db.prepare('SELECT name FROM apps WHERE id = ?');
@@ -414,6 +450,7 @@ export interface RawSegmentQuery {
   measure?: string;
   window?: string;
   segment?: string;
+  plan?: string;
   appIds?: string;
   /** The report's own `asOf`, so a list is cut at the instant its figure was. */
   asOf?: string;
@@ -443,7 +480,7 @@ export function segmentReport(query: RawSegmentQuery, now = new Date()): Segment
   const db = getDb();
   const dimension = oneOf('dimension', query.dimension, SEGMENT_DIMENSIONS, 'source');
   const appIds = scopeOf(db, query.appIds);
-  const key = cacheKey('segments', { dimension, scope: appIds.join(',') });
+  const key = cacheKey('segments', { version: 2, dimension, scope: appIds.join(',') });
   const cached = readCache<SegmentReport>(db, key);
   if (cached) return cached;
   const report = buildSegments(db, appIds, dimension, now);
@@ -464,6 +501,7 @@ export function segmentCustomerList(query: RawSegmentQuery, now = new Date()): {
         measure: oneOf('measure', query.measure, SEGMENT_MEASURES, 'installs'),
         window: oneOf('window', query.window, SEGMENT_WINDOWS.map((entry) => entry.key), '30d'),
         segment: query.segment || undefined,
+        plan: query.plan || undefined,
       },
       asOf,
     ),

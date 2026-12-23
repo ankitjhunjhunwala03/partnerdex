@@ -9,7 +9,9 @@ import {
   type PlanSource,
   type SegmentCustomer,
   type SegmentDimension,
+  type SegmentCounts,
   type SegmentMeasure,
+  type SegmentPlan,
   type SegmentReport,
   type SegmentRow,
   type SegmentWindow,
@@ -71,6 +73,8 @@ function percent(part: number, whole: number): string {
 interface Selection {
   row: SegmentRow | null;
   window: SegmentWindow;
+  /** The Shopify plan's column, where the table is split by plan. */
+  plan: SegmentPlan | null;
 }
 
 /** A leading = + - or @ is a formula to a spreadsheet, and store names are anyone's text. */
@@ -112,9 +116,11 @@ export function Segments({ appId, orgId = '' }: { appId: string; orgId?: string 
   const [error, setError] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const [splitByPlan, setSplitByPlan] = useState(true);
+  const [splitWindow, setSplitWindow] = useState<SegmentWindow>('30d');
   const [imports, setImports] = useState(0);
 
-  useResetOnChange(`${dimension} ${measure} ${appId} ${orgId}`, () => {
+  useResetOnChange(`${dimension} ${measure} ${appId} ${orgId} ${splitByPlan} ${splitWindow}`, () => {
     setSelection(null);
     setShowAll(false);
   });
@@ -139,40 +145,83 @@ export function Segments({ appId, orgId = '' }: { appId: string; orgId?: string 
   const spec = MEASURES.find((entry) => entry.key === measure)!;
   const divisor = SHARE_OF[measure];
 
+  /** Splitting plans by plan would say nothing. */
+  const split = splitByPlan && dimension !== 'plan';
+  const population = divisor ?? measure;
+  const windowsShown = report?.windows.filter(({ key }) => !split || key === splitWindow) ?? [];
+  const planColumns = split
+    ? (report?.plans ?? []).filter((plan) => plan.windows[splitWindow][population] > 0)
+    : [];
+
   // A row with nothing in the measure's population says nothing about it.
   const rows = (report?.rows ?? []).filter((row) =>
-    report!.windows.some(({ key }) => row.windows[key][divisor ?? measure] > 0),
+    windowsShown.some(({ key }) => row.windows[key][population] > 0),
   );
+  const sortWindow = split ? splitWindow : '30d';
   const known = rows
     .filter((row) => row.known)
-    .sort((a, b) => b.windows['30d'][divisor ?? measure] - a.windows['30d'][divisor ?? measure]);
+    .sort((a, b) => b.windows[sortWindow][population] - a.windows[sortWindow][population]);
   const rest = rows.filter((row) => !row.known);
   const visible = [...(showAll ? known : known.slice(0, FIRST_ROWS)), ...rest];
 
+  const figure = (next: Selection, value: number) => {
+    const selected =
+      selection !== null &&
+      selection.window === next.window &&
+      selection.row?.key === next.row?.key &&
+      selection.plan?.key === next.plan?.key;
+    return value > 0 ? (
+      <button
+        type="button"
+        className={selected ? 'segment-figure selected' : 'segment-figure'}
+        aria-pressed={selected}
+        title="List these stores"
+        onClick={() => setSelection(selected ? null : next)}
+      >
+        {count(value)}
+      </button>
+    ) : (
+      <span className="segment-zero">0</span>
+    );
+  };
+
   const cell = (row: SegmentRow | null, window: SegmentWindow) => {
     const counts = row ? row.windows[window] : report!.totals[window];
-    const value = counts[measure];
     const whole = divisor ? counts[divisor] : report!.totals[window][measure];
-    const selected = selection?.window === window && (selection.row?.key ?? null) === (row?.key ?? null);
     return (
       <td key={window}>
-        {value > 0 ? (
-          <button
-            type="button"
-            className={selected ? 'segment-figure selected' : 'segment-figure'}
-            aria-pressed={selected}
-            title="List these stores"
-            onClick={() => setSelection(selected ? null : { row, window })}
-          >
-            {count(value)}
-          </button>
-        ) : (
-          <span className="segment-zero">0</span>
-        )}
-        <span className="acquisition-share">{percent(value, whole)}</span>
+        {figure({ row, window, plan: null }, counts[measure])}
+        <span className="acquisition-share">{percent(counts[measure], whole)}</span>
       </td>
     );
   };
+
+  /** One row on one plan. The stores it is a share of are shown, because split this far they are few. */
+  const planCell = (row: SegmentRow | null, plan: SegmentPlan | null) => {
+    const all: SegmentCounts = (row?.windows ?? report!.totals)[splitWindow];
+    const counts = plan ? (row ? row.plans[plan.key] : plan.windows)?.[splitWindow] : all;
+    const key = plan?.key ?? 'all';
+    if (!counts || counts[population] === 0) {
+      return (
+        <td key={key} className="segment-zero">
+          —
+        </td>
+      );
+    }
+    const whole = divisor ? counts[divisor] : plan ? all[measure] : report!.totals[splitWindow][measure];
+    return (
+      <td key={key}>
+        {figure({ row, window: splitWindow, plan }, counts[measure])}
+        {divisor ? <span className="segment-of"> of {count(whole)}</span> : null}
+        <span className="segment-share">{percent(counts[measure], whole)}</span>
+      </td>
+    );
+  };
+
+  const cells = (row: SegmentRow | null) =>
+    split
+      ? [planCell(row, null), ...planColumns.map((plan) => planCell(row, plan))]
+      : report!.windows.map((window) => cell(row, window.key));
 
   return (
     <>
@@ -201,6 +250,30 @@ export function Segments({ appId, orgId = '' }: { appId: string; orgId?: string 
             </button>
           ))}
         </div>
+        {dimension !== 'plan' ? (
+          <div className="segment-switch" role="group" aria-label="Columns">
+            <button type="button" aria-pressed={splitByPlan} onClick={() => setSplitByPlan(true)}>
+              By Shopify plan
+            </button>
+            <button type="button" aria-pressed={!splitByPlan} onClick={() => setSplitByPlan(false)}>
+              Over time
+            </button>
+          </div>
+        ) : null}
+        {split && report ? (
+          <div className="segment-switch" role="group" aria-label="Period">
+            {report.windows.map((window) => (
+              <button
+                key={window.key}
+                type="button"
+                aria-pressed={splitWindow === window.key}
+                onClick={() => setSplitWindow(window.key)}
+              >
+                {window.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
 
       {dimension === 'plan' && report ? (
@@ -225,22 +298,39 @@ export function Segments({ appId, orgId = '' }: { appId: string; orgId?: string 
           <div className="card-head">
             <span className="card-label">
               {spec.label} by {dimension === 'plan' ? 'Shopify plan' : dimension}
-              <InfoTip label={spec.label}>{spec.info}</InfoTip>
+              {split ? ' and Shopify plan' : ''}
+              <InfoTip label={spec.label}>
+                {spec.info}
+                {split && !divisor ? ' Under each plan, the percentage is that plan’s share of the row.' : ''}
+              </InfoTip>
             </span>
           </div>
           {rows.length === 0 ? (
-            <p className="acquisition-empty">Nothing in the last 30 days.</p>
+            <p className="acquisition-empty">
+              Nothing in the {report.windows.find(({ key }) => key === sortWindow)!.label.toLowerCase()}.
+            </p>
           ) : (
             <div className="table-wrap">
-              <table className="acquisition-table">
+              <table className={split ? 'acquisition-table segment-split' : 'acquisition-table'}>
                 <thead>
                   <tr>
                     <th scope="col">{DIMENSIONS.find((entry) => entry.key === dimension)!.heading}</th>
-                    {report.windows.map((window) => (
-                      <th key={window.key} scope="col">
-                        {window.label}
-                      </th>
-                    ))}
+                    {split ? (
+                      <>
+                        <th scope="col">All plans</th>
+                        {planColumns.map((plan) => (
+                          <th key={plan.key} scope="col" title={plan.detail ?? undefined}>
+                            {plan.known ? plan.label : 'Not known'}
+                          </th>
+                        ))}
+                      </>
+                    ) : (
+                      report.windows.map((window) => (
+                        <th key={window.key} scope="col">
+                          {window.label}
+                        </th>
+                      ))
+                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -248,7 +338,7 @@ export function Segments({ appId, orgId = '' }: { appId: string; orgId?: string 
                     <th scope="row">
                       <span className="acquisition-source">All stores</span>
                     </th>
-                    {report.windows.map((window) => cell(null, window.key))}
+                    {cells(null)}
                   </tr>
                   {visible.map((row) => (
                     <tr key={row.key} className={row.known ? undefined : 'acquisition-unplaced'}>
@@ -256,7 +346,7 @@ export function Segments({ appId, orgId = '' }: { appId: string; orgId?: string 
                         <span className="acquisition-source">{row.label}</span>
                         {row.detail ? <span className="segment-detail">{row.detail}</span> : null}
                       </th>
-                      {report.windows.map((window) => cell(row, window.key))}
+                      {cells(row)}
                     </tr>
                   ))}
                 </tbody>
@@ -273,7 +363,7 @@ export function Segments({ appId, orgId = '' }: { appId: string; orgId?: string 
 
       {report && selection ? (
         <Stores
-          key={`${dimension} ${measure} ${selection.window} ${selection.row?.key ?? ''}`}
+          key={`${dimension} ${measure} ${selection.window} ${selection.row?.key ?? ''} ${selection.plan?.key ?? ''}`}
           appId={appId}
           orgId={orgId}
           dimension={dimension}
@@ -282,7 +372,7 @@ export function Segments({ appId, orgId = '' }: { appId: string; orgId?: string 
           asOf={report.asOf}
           title={`${spec.label === 'Conversion' ? 'Stores that paid' : spec.label}: ${
             selection.row?.label ?? 'All stores'
-          }, ${report.windows.find((window) => window.key === selection.window)!.label.toLowerCase()}`}
+          }${selection.plan ? `, ${selection.plan.label}` : ''}, ${report.windows.find((window) => window.key === selection.window)!.label.toLowerCase()}`}
         />
       ) : null}
     </>
@@ -506,11 +596,12 @@ function Stores({
   const [error, setError] = useState<string | null>(null);
   const card = useRef<HTMLDivElement>(null);
   const segment = selection.row?.key;
+  const plan = selection.plan?.key;
   const { window } = selection;
 
   useEffect(() => {
     let cancelled = false;
-    fetchSegmentCustomers({ appId, orgId, dimension, measure, window, segment, asOf })
+    fetchSegmentCustomers({ appId, orgId, dimension, measure, window, segment, plan, asOf })
       .then((result) => {
         if (!cancelled) setCustomers(result.customers);
       })
@@ -520,7 +611,7 @@ function Stores({
     return () => {
       cancelled = true;
     };
-  }, [appId, orgId, dimension, measure, window, segment, asOf]);
+  }, [appId, orgId, dimension, measure, window, segment, plan, asOf]);
 
   // The table above can be longer than the screen, so the list it opens would
   // otherwise appear out of sight.

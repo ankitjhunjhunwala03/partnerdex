@@ -309,6 +309,7 @@ export function createApp(): express.Express {
       measure: pick('measure'),
       window: pick('window'),
       segment: pick('segment'),
+      plan: pick('plan'),
       asOf: pick('asOf'),
       appIds: pick('appIds') || orgScope(orgOf(request)).join(','),
     };
