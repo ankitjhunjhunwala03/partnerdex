@@ -1,0 +1,35 @@
+# Keywords followed for Block Customer Blacklist ‑ 247 on the Keyword ranks page.
+#
+# The file is named after the listing's handle and is loaded into that app's
+# list on every sync, so adding a line and deploying is all it takes. Loading
+# only adds: a keyword removed in the dashboard is not put back, and deleting
+# a line here does not stop a keyword being followed.
+# No GA4 traffic is collected for this listing yet, so none carry a visit count.
+
+# --- Brand
+blockshield
+
+# --- Blocking customers (the core category)
+block customer
+block customers
+blacklist
+customer blacklist
+blocklist
+block checkout
+block orders
+order blocker
+
+# --- By what is blocked
+block ip
+ip blocker
+block email
+
+# --- Fraud and chargebacks
+fraud
+fraud prevention
+fraud protection
+fraud filter
+chargeback
+chargebacks
+fake orders
+cancel fraud orders

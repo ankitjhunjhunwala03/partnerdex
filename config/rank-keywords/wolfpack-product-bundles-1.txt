@@ -1,0 +1,35 @@
+# Keywords followed for BYOB Bundle Builder ‑ OB on the Keyword ranks page.
+#
+# The file is named after the listing's handle and is loaded into that app's
+# list on every sync, so adding a line and deploying is all it takes. Loading
+# only adds: a keyword removed in the dashboard is not put back, and deleting
+# a line here does not stop a keyword being followed.
+# No GA4 traffic is collected for this listing yet, so none carry a visit count.
+
+# --- Brand
+only bundles
+byob
+
+# --- Bundles (the core category)
+bundle
+bundles
+product bundles
+bundle app
+bundle builder
+custom bundles
+bundle discount
+
+# --- Build your own / mix and match
+build your own bundle
+build a box
+box builder
+mix and match
+mix and match bundle
+gift box
+
+# --- Offers that raise order value
+bogo
+quantity breaks
+frequently bought together
+product add ons
+cross sell

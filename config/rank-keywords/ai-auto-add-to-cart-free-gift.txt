@@ -1,0 +1,36 @@
+# Keywords followed for Free Giftly ‑ Auto Add to Cart on the Keyword ranks page.
+#
+# The file is named after the listing's handle and is loaded into that app's
+# list on every sync, so adding a line and deploying is all it takes. Loading
+# only adds: a keyword removed in the dashboard is not put back, and deleting
+# a line here does not stop a keyword being followed.
+# No GA4 traffic is collected for this listing yet, so none carry a visit count.
+
+# --- Brand
+giftly
+
+# --- Free gift / gift with purchase (the core category)
+free gift
+free gifts
+free gift with purchase
+gift with purchase
+gwp
+free gift app
+automatic free gift
+gift
+
+# --- Auto add to cart
+auto add to cart
+auto add to cart free gift
+add to cart free gift
+cart gift
+
+# --- BOGO / buy X get Y
+bogo
+buy x get y
+bxgy
+buy one get one
+
+# --- Around the offer
+free gift progress bar
+free sample
