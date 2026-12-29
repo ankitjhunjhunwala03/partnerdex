@@ -79,15 +79,20 @@ function addDays(day: string, days: number): string {
  * The same rule the server applies to a keyword's results: the check before the
  * latest, or the latest one on or before N days back. "Or before" because a day
  * the sync did not run has no check, and the nearest older one stands in.
+ *
+ * A keyword followed for three days has no check from a week ago. Rather than
+ * show no change at all for its first week — which reads as "nothing moved" —
+ * the oldest check it has stands in, and `short` says so, so the date it was
+ * really measured from is shown beside the figure.
  */
-function baselineIndex(days: string[], compareDays: number): number {
-  if (days.length < 2) return -1;
-  if (compareDays <= 0) return days.length - 2;
+function baselineOf(days: string[], compareDays: number): { index: number; short: boolean } {
+  if (days.length < 2) return { index: -1, short: false };
+  if (compareDays <= 0) return { index: days.length - 2, short: false };
   const cutoff = addDays(days[days.length - 1]!, -compareDays);
   for (let index = days.length - 2; index >= 0; index -= 1) {
-    if (days[index]! <= cutoff) return index;
+    if (days[index]! <= cutoff) return { index, short: false };
   }
-  return -1;
+  return { index: 0, short: true };
 }
 
 type MoveKind = 'up' | 'down' | 'same' | 'entered' | 'dropped' | 'none';
@@ -98,6 +103,10 @@ interface Movement {
   rank: number | null;
   /** Undefined when there is no earlier check to compare with. */
   baseline: number | null | undefined;
+  /** The day `baseline` was read on. */
+  baselineDay?: string;
+  /** The history is shorter than the comparison asked for; see `baselineOf`. */
+  short?: boolean;
   kind: MoveKind;
   /** Places gained; negative is places lost. Zero unless both ranks are known. */
   delta: number;
@@ -109,17 +118,18 @@ function movementOf(keyword: KeywordRow, handle: string, compareDays: number): M
     return { checked: false, rank: null, baseline: undefined, kind: 'none', delta: 0 };
   }
   const rank = ranks[ranks.length - 1] ?? null;
-  const at = baselineIndex(keyword.days, compareDays);
+  const { index: at, short } = baselineOf(keyword.days, compareDays);
   if (at < 0) return { checked: true, rank, baseline: undefined, kind: 'none', delta: 0 };
 
   const baseline = ranks[at] ?? null;
+  const from = { checked: true, rank, baseline, baselineDay: keyword.days[at]!, short };
   if (rank !== null && baseline !== null) {
     const delta = baseline - rank;
-    return { checked: true, rank, baseline, delta, kind: delta > 0 ? 'up' : delta < 0 ? 'down' : 'same' };
+    return { ...from, delta, kind: delta > 0 ? 'up' : delta < 0 ? 'down' : 'same' };
   }
-  if (rank !== null) return { checked: true, rank, baseline, delta: 0, kind: 'entered' };
-  if (baseline !== null) return { checked: true, rank, baseline, delta: 0, kind: 'dropped' };
-  return { checked: true, rank, baseline, delta: 0, kind: 'none' };
+  if (rank !== null) return { ...from, delta: 0, kind: 'entered' };
+  if (baseline !== null) return { ...from, delta: 0, kind: 'dropped' };
+  return { ...from, delta: 0, kind: 'none' };
 }
 
 /** How deep the latest check of a keyword read: what "not ranked" is short of. */
@@ -262,6 +272,86 @@ function RankCell({ keyword, handle, compare, depth }: {
       <Sparkline ranks={keyword.ranks[handle] ?? []} limit={limit} />
     </td>
   );
+}
+
+/**
+ * The chosen app's row, spelled out: where it is, how far it moved, where it
+ * was, and the line of where it has been — a column each.
+ *
+ * The compact cell above is right for an app being glanced at beside yours.
+ * For the app the page is about, "which way is each keyword going" is the
+ * question, so the change is its own column to read down rather than a mark
+ * beside the rank.
+ */
+function LeadCells({ keyword, handle, compare, depth }: {
+  keyword: KeywordRow;
+  handle: string;
+  compare: number;
+  depth: number;
+}) {
+  const movement = movementOf(keyword, handle, compare);
+  if (!movement.checked) {
+    return (
+      <>
+        <td className="rank-pending" title="Not checked yet">
+          …
+        </td>
+        <td className="muted-cell">—</td>
+        <td className="muted-cell">—</td>
+        <td />
+      </>
+    );
+  }
+  const limit = limitOf(keyword, depth);
+  const compared = movement.baseline !== undefined;
+  return (
+    <>
+      <td>
+        {movement.rank === null ? (
+          <span className="rank-figure rank-out" title={`Not in the first ${limit} results`}>
+            &gt;{limit}
+          </span>
+        ) : (
+          <span className="rank-figure">#{movement.rank}</span>
+        )}
+      </td>
+      <td className="rank-change">
+        {!compared ? null : movement.kind === 'none' ? (
+          // Outside the results then and now: checked, and nothing to report.
+          <span className="rank-move" title="Not in the results on either day">
+            –
+          </span>
+        ) : (
+          <Move movement={movement} />
+        )}
+      </td>
+      <td className="rank-was">
+        {/* Empty until there is a second check: a dash here would sit beside the
+            dash that means "no change" and read the same. */}
+        {!compared ? null : (
+          <>
+            {movement.baseline === null ? `>${limit}` : `#${movement.baseline}`}
+            {movement.short && movement.baselineDay ? (
+              // Not the comparison that was asked for, so say which day it is.
+              <span className="rank-was-day"> on {formatDay(movement.baselineDay)}</span>
+            ) : null}
+          </>
+        )}
+      </td>
+      <td>
+        <Sparkline ranks={keyword.ranks[handle] ?? []} limit={limit} />
+      </td>
+    </>
+  );
+}
+
+/** A check's day, short: "27 Dec". */
+function formatDay(day: string): string {
+  return new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
 }
 
 /* ------------------------------------------------------------ one keyword */
@@ -895,7 +985,11 @@ export function KeywordRanks() {
   if (!overview) return <div className="skeleton">Loading keyword ranks…</div>;
 
   const showVisits = Boolean(traffic?.measured);
-  const columns = 1 + (showVisits ? 1 : 0) + apps.length;
+  // The chosen app is spelled out over four columns; the rest take one each.
+  const [lead, ...others] = apps;
+  const columns = 1 + (showVisits ? 1 : 0) + (lead ? 4 : 0) + others.length;
+  // Until some keyword has two checks there is no change to show anywhere.
+  const comparable = listed.some((keyword) => keyword.days.length >= 2);
   const comparison = COMPARISONS.find((entry) => entry.days === compare) ?? COMPARISONS[0];
   const lastChecked = listed
     .map((keyword) => keyword.lastRun)
@@ -907,7 +1001,9 @@ export function KeywordRanks() {
 
   const saveCsv = () => {
     const header = ['Keyword', ...(showVisits ? [`Visits (${traffic?.days} days)`] : [])];
-    for (const app of apps) header.push(`${app.name} rank`, `${app.name} change (${comparison.label})`);
+    for (const app of apps) {
+      header.push(`${app.name} rank`, `${app.name} change`, `${app.name} was`, `${app.name} compared with`);
+    }
     downloadCsv(
       [
         header,
@@ -930,6 +1026,12 @@ export function KeywordRanks() {
                     : movement.kind === 'same'
                       ? '0'
                       : '',
+              movement.baseline === undefined
+                ? ''
+                : movement.baseline === null
+                  ? `>${limitOf(keyword, overview.depth)}`
+                  : String(movement.baseline),
+              movement.baselineDay ?? '',
             );
           }
           return line;
@@ -1052,6 +1154,11 @@ export function KeywordRanks() {
             <p className="acquisition-empty">No keyword matches “{search}”.</p>
           ) : (
             <div className="table-wrap">
+              {!comparable ? (
+                <p className="segment-legend rank-legend-note">
+                  Each keyword has one check so far. Changes appear from the second daily check.
+                </p>
+              ) : null}
               {/* One or two apps is a few narrow columns: kept beside the
                   keywords they belong to rather than spread across the card. */}
               <table className={apps.length <= 2 ? 'rank-table rank-table-narrow' : 'rank-table'}>
@@ -1068,7 +1175,30 @@ export function KeywordRanks() {
                         </InfoTip>
                       </th>
                     ) : null}
-                    {apps.map((app) => (
+                    {lead ? (
+                      <>
+                        <th scope="col" title={lead.handle}>
+                          {apps.length > 1 ? `${lead.name} rank` : 'Rank'}
+                        </th>
+                        <th scope="col">
+                          Change
+                          <InfoTip label="Change">
+                            Places gained or lost on this keyword against the comparison chosen
+                            above. “new” means it was not in the results then; “out” means it has
+                            left them. Up is towards first place.
+                          </InfoTip>
+                        </th>
+                        <th scope="col">
+                          {compare === 0 ? 'Before' : comparison.label}
+                          <InfoTip label="Earlier rank">
+                            The rank the change is measured from. When a keyword has not been
+                            followed that long, its oldest check is used and the date is shown.
+                          </InfoTip>
+                        </th>
+                        <th scope="col">Trend</th>
+                      </>
+                    ) : null}
+                    {others.map((app) => (
                       <th key={app.handle} scope="col" title={app.handle}>
                         {app.name}
                       </th>
@@ -1085,20 +1215,31 @@ export function KeywordRanks() {
                       </InfoTip>
                     </th>
                     {showVisits ? <td /> : null}
-                    {apps.map((app) => {
+                    {apps.map((app, index) => {
                       const moves = rows.map((keyword) => movementOf(keyword, app.handle, compare).kind);
                       const up = moves.filter((kind) => kind === 'up' || kind === 'entered').length;
                       const down = moves.filter((kind) => kind === 'down' || kind === 'dropped').length;
-                      return (
-                        <td key={app.handle} className="rank-cell">
-                          <span className="rank-cell-line">
-                            <span className="rank-move up" title={`${up} keywords up`}>
-                              ▲{up}
-                            </span>
-                            <span className="rank-move down" title={`${down} keywords down`}>
-                              ▼{down}
-                            </span>
+                      const tally = (
+                        <span className="rank-cell-line">
+                          <span className="rank-move up" title={`${up} keywords up`}>
+                            ▲{up}
                           </span>
+                          <span className="rank-move down" title={`${down} keywords down`}>
+                            ▼{down}
+                          </span>
+                        </span>
+                      );
+                      // Under the chosen app's Change column, which it totals.
+                      return index === 0 ? (
+                        <Fragment key={app.handle}>
+                          <td />
+                          <td className="rank-change">{tally}</td>
+                          <td />
+                          <td />
+                        </Fragment>
+                      ) : (
+                        <td key={app.handle} className="rank-cell">
+                          {tally}
                         </td>
                       );
                     })}
@@ -1135,7 +1276,15 @@ export function KeywordRanks() {
                               {formatCount(traffic?.visits[keyword.keyword] ?? 0)}
                             </td>
                           ) : null}
-                          {apps.map((app) => (
+                          {lead ? (
+                            <LeadCells
+                              keyword={keyword}
+                              handle={lead.handle}
+                              compare={compare}
+                              depth={overview.depth}
+                            />
+                          ) : null}
+                          {others.map((app) => (
                             <RankCell
                               key={app.handle}
                               keyword={keyword}

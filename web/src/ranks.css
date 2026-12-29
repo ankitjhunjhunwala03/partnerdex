@@ -24,7 +24,35 @@
 
 /* A few columns of figures, kept near the keywords they belong to. */
 .rank-table-narrow {
-  width: min(100%, 760px);
+  width: min(100%, 980px);
+}
+
+.rank-legend-note {
+  margin: 0 var(--card-px) var(--space-2);
+}
+
+/* The change is the column the eye runs down, so it carries the weight. */
+.rank-change .rank-move {
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.rank-change .rank-cell-line {
+  gap: 10px;
+}
+
+.rank-was {
+  color: var(--text-secondary);
+}
+
+.rank-was-day {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.rank-table td .rank-spark {
+  margin-top: 0;
 }
 
 /*

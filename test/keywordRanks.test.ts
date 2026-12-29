@@ -583,7 +583,8 @@ describe('rank history', () => {
     // Previous check, then a week back: the 2nd has no check, so the 1st stands in.
     assert.equal(baselineDayOf(keyword!.days, 0), '2026-03-03');
     assert.equal(baselineDayOf(keyword!.days, 7), '2026-03-01');
-    assert.equal(baselineDayOf(keyword!.days, 30), null);
+    // Not followed for thirty days yet, so the oldest check stands in.
+    assert.equal(baselineDayOf(keyword!.days, 30), '2026-03-01');
     assert.equal(baselineDayOf(['2026-03-09'], 0), null);
 
     const weekly = keywordDetail(keyword!.id, { compareDays: 7 });

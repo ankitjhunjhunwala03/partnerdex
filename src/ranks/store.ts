@@ -641,7 +641,9 @@ export interface KeywordDetail extends RankKeyword {
  * `compareDays = 0` is the check before the latest one. Otherwise it is the
  * latest check on or before that many days back — "or before" because a day
  * the sync did not run has no check, and the nearest older one is the honest
- * stand-in. The dashboard applies the same rule to the overview's history.
+ * stand-in. A keyword not followed that long is compared with its oldest check
+ * rather than with nothing, and the day returned says which that was. The
+ * dashboard applies the same rule to the overview's history.
  */
 export function baselineDayOf(days: string[], compareDays: number): string | null {
   if (days.length < 2) return null;
@@ -651,7 +653,7 @@ export function baselineDayOf(days: string[], compareDays: number): string | nul
   for (let index = days.length - 2; index >= 0; index -= 1) {
     if (days[index]! <= cutoff) return days[index]!;
   }
-  return null;
+  return days[0]!;
 }
 
 /** Everyone in the latest results for one keyword, and where each was before. */
