@@ -529,6 +529,118 @@ export const deleteListing = (appId: string): Promise<void> =>
 export const checkListing = (appId: string): Promise<AppListing> =>
   sendJson('POST', `/api/listings/${encodeURIComponent(appId)}/check`);
 
+/* --------------------------------------------------------- keyword ranks */
+
+/** An app whose App Store search position is followed. */
+export interface RankedApp {
+  handle: string;
+  name: string;
+  url: string;
+  /** One of your own listings, from the App listings page. */
+  own: boolean;
+}
+
+export interface RankRun {
+  /** Calendar date of the check, `YYYY-MM-DD`. */
+  day: string;
+  capturedAt: string;
+  totalResults: number | null;
+  /** How many results the check read: the depth a rank can be known to. */
+  ranked: number;
+  complete: boolean;
+  error: string | null;
+}
+
+export interface KeywordRanks {
+  id: number;
+  keyword: string;
+  source: 'manual' | 'traffic';
+  createdAt: string;
+  /** Handles of your own apps whose list this is on. Empty means all of them. */
+  apps: string[];
+  /** The latest check of any kind, so a failing keyword can say so. */
+  lastRun: RankRun | null;
+  /** Days with a complete check, oldest first. */
+  days: string[];
+  /**
+   * App handle → rank on each of `days`. Null means the day was checked and the
+   * app was outside the results that were read.
+   */
+  ranks: Record<string, Array<number | null>>;
+}
+
+export interface RankOverview {
+  today: string;
+  /** Results read per check. 0 when rank tracking is switched off. */
+  depth: number;
+  windowDays: number;
+  /** How many of a listing's top searches are followed automatically. 0 is off. */
+  autoFollow: number;
+  apps: RankedApp[];
+  keywords: KeywordRanks[];
+}
+
+export interface KeywordResult {
+  rank: number;
+  handle: string;
+  name: string;
+  rating: number | null;
+  reviewCount: number | null;
+  followed: boolean;
+  own: boolean;
+  /** Rank on `baselineDay`; null there means outside the results that day. */
+  baseline: number | null;
+}
+
+export interface KeywordDetail {
+  id: number;
+  keyword: string;
+  run: RankRun | null;
+  baselineDay: string | null;
+  results: KeywordResult[];
+}
+
+export interface SearchTraffic {
+  days: number;
+  /** False when no listing traffic has been collected (BigQuery not connected). */
+  measured: boolean;
+  visits: Record<string, number>;
+  suggestions: Array<{ keyword: string; visits: number }>;
+}
+
+export const fetchRanks = (): Promise<RankOverview> => getJson<RankOverview>('/api/ranks');
+
+/** `handle` reads the visits to one of your own listings; without it, to all of them. */
+export const fetchRankTraffic = (handle?: string): Promise<SearchTraffic> =>
+  getJson<SearchTraffic>(
+    handle ? `/api/ranks/traffic?handle=${encodeURIComponent(handle)}` : '/api/ranks/traffic',
+  );
+
+/** `compareDays` 0 compares with the check before the latest. */
+export const fetchKeywordDetail = (id: number, compareDays: number): Promise<KeywordDetail> =>
+  getJson<KeywordDetail>(`/api/ranks/keywords/${id}?compare=${compareDays}`);
+
+/** `handle` is the own app whose list the keywords go on; without it, every app's. */
+export const addRankKeywords = (
+  keywords: string | string[],
+  source: 'manual' | 'traffic' = 'manual',
+  handle?: string,
+): Promise<{ added: Array<{ id: number; keyword: string }>; existing: string[] }> =>
+  sendJson('POST', '/api/ranks/keywords', { keywords, source, handle });
+
+/** `handle` takes the keyword off that app's list only. */
+export const removeRankKeyword = (id: number, handle?: string): Promise<void> =>
+  sendJson(
+    'DELETE',
+    `/api/ranks/keywords/${id}${handle ? `?handle=${encodeURIComponent(handle)}` : ''}`,
+  );
+
+export const followRankApp = (url: string): Promise<RankedApp> =>
+  sendJson('POST', '/api/ranks/apps', { url });
+
+export const unfollowRankApp = (handle: string): Promise<void> =>
+  sendJson('DELETE', `/api/ranks/apps/${encodeURIComponent(handle)}`);
+
 /* -------------------------------------------------------- plan intervals */
 
 export type PlanInterval = 'monthly' | 'annual';

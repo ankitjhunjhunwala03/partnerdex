@@ -1,0 +1,28 @@
+# Keywords followed for Advance Free Shipping Discount on the Keyword ranks page.
+#
+# The file is named after the listing's handle and is loaded into that app's
+# list on every sync, so adding a line and deploying is all it takes. Loading
+# only adds: a keyword removed in the dashboard is not put back, and deleting
+# a line here does not stop a keyword being followed.
+# No GA4 traffic is collected for this listing yet, so none carry a visit count.
+
+# --- Shipping discounts (the core category)
+# ranked 2, 3, 10
+free shipping discount
+shipping discount
+free shipping
+discounted shipping
+delivery discount
+free delivery
+
+# --- Rules and rates
+# ranked 65
+shipping rates
+shipping rules
+conditional shipping
+flat rate shipping
+shipping
+
+# --- Thresholds and the bar that advertises them
+free shipping bar
+free shipping threshold

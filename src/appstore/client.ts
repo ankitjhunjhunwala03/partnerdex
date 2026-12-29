@@ -1,5 +1,5 @@
 /**
- * Fetching listing pages from the public App Store.
+ * Fetching pages from the public App Store.
  *
  * Deliberately not part of `partner/`. That module speaks one authenticated
  * GraphQL endpoint with a documented throttle and a `THROTTLED` error code; this
@@ -15,10 +15,20 @@
  *   - a User-Agent that says what this is, so it is identifiable in their logs
  *   - `Retry-After` obeyed when offered
  *
- * `apps.shopify.com/robots.txt` excludes `/internal/`, `/services/`, `*q=*` and
- * the auth query params. Listing and review paths are not excluded, and the
- * pages are public and unauthenticated — but the politeness above is what makes
- * that fact stay true for everyone else too.
+ * Two kinds of page are read, and they do not stand on the same footing.
+ *
+ * **Listing and review pages.** `apps.shopify.com/robots.txt` excludes
+ * `/internal/`, `/services/`, `*q=*` and the auth query params. Listing and
+ * review paths are not excluded, and the pages are public and unauthenticated.
+ *
+ * **Search results** (`/search?q=…`), read for keyword rank tracking. These
+ * *are* covered by the `*q=*` rule, and reading them is a deliberate decision
+ * the operator made for this feature, not an oversight: a keyword's rank exists
+ * nowhere else. It is kept as small as the feature allows — only the keywords
+ * somebody entered, a few pages each, once a day — and it goes through the same
+ * single-file, spaced, identifiable request path as everything else here. See
+ * `ranks/sync.ts` for the limits, including the one that stops a run early when
+ * the host starts refusing.
  */
 
 const HOST = 'https://apps.shopify.com';
@@ -83,28 +93,23 @@ async function waitForTurn(): Promise<void> {
   nextAllowedAt = Date.now() + MIN_SPACING_MS;
 }
 
-/** The reviews page URL for a listing. Page numbers are 1-based. */
-export function reviewsPageUrl(handle: string, page: number): string {
-  return `${HOST}/${handle}/reviews?sort_by=newest&page=${page}`;
-}
-
 /**
- * One reviews page as raw HTML.
+ * One App Store page as raw HTML, through the shared spacing and retry rules.
  *
- * A 404 is called out separately because it has exactly one cause worth acting
- * on — a handle that does not exist — and it is the mistake a partner is most
- * likely to make when filling in `APP_STORE_HANDLES` by hand.
+ * `notFound` is the message for a 404, which each caller words for the one
+ * mistake that produces it.
  */
-export async function fetchReviewsPage(handle: string, page: number): Promise<string> {
-  const url = reviewsPageUrl(handle, page);
-
+async function fetchPage(
+  url: string,
+  options: { headers?: Record<string, string>; notFound?: string } = {},
+): Promise<string> {
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     await waitForTurn();
 
     let response: Response;
     try {
       response = await fetch(url, {
-        headers: { 'User-Agent': USER_AGENT, Accept: 'text/html' },
+        headers: { 'User-Agent': USER_AGENT, Accept: 'text/html', ...options.headers },
         redirect: 'follow',
         signal: AbortSignal.timeout(requestTimeoutMs()),
       });
@@ -132,12 +137,8 @@ export async function fetchReviewsPage(handle: string, page: number): Promise<st
       continue;
     }
 
-    if (response.status === 404) {
-      throw new AppStoreError(
-        `No App Store listing at https://${new URL(url).host}/${handle}. Check the URL on the ` +
-          `App listings page — it is the address of your app's own page on the App Store.`,
-        404,
-      );
+    if (response.status === 404 && options.notFound) {
+      throw new AppStoreError(options.notFound, 404);
     }
 
     if (!response.ok) {
@@ -148,6 +149,45 @@ export async function fetchReviewsPage(handle: string, page: number): Promise<st
   }
 
   throw new AppStoreError(`Exhausted retries fetching ${url}.`, null);
+}
+
+/** The reviews page URL for a listing. Page numbers are 1-based. */
+export function reviewsPageUrl(handle: string, page: number): string {
+  return `${HOST}/${handle}/reviews?sort_by=newest&page=${page}`;
+}
+
+/**
+ * One reviews page as raw HTML.
+ *
+ * A 404 is called out separately because it has exactly one cause worth acting
+ * on — a handle that does not exist — and it is the mistake a partner is most
+ * likely to make when filling in `APP_STORE_HANDLES` by hand.
+ */
+export async function fetchReviewsPage(handle: string, page: number): Promise<string> {
+  return fetchPage(reviewsPageUrl(handle, page), {
+    notFound:
+      `No App Store listing at https://${new URL(HOST).host}/${handle}. Check the URL on the ` +
+      `App listings page — it is the address of your app's own page on the App Store.`,
+  });
+}
+
+/** The search results URL for a keyword. Page numbers are 1-based. */
+export function searchPageUrl(keyword: string, page: number): string {
+  const params = new URLSearchParams({ q: keyword });
+  if (page > 1) params.set('page', String(page));
+  return `${HOST}/search?${params.toString()}`;
+}
+
+/**
+ * One page of search results as raw HTML.
+ *
+ * The search page is a shell around a deferred `<turbo-frame id="search_page">`
+ * that the browser fills with a second request to the same URL. Sending the
+ * frame's name is what gets the results themselves rather than the empty shell,
+ * and it is exactly the request the page's own script makes.
+ */
+export async function fetchSearchPage(keyword: string, page: number): Promise<string> {
+  return fetchPage(searchPageUrl(keyword, page), { headers: { 'Turbo-Frame': 'search_page' } });
 }
 
 /** Test seam: forget the spacing budget so a fake fetch does not wait on it. */

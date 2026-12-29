@@ -10,8 +10,10 @@
  *   4. durable          — `notification_channels` and the two tables that decide
  *                         what has already been said and to whom; `app_reviews`,
  *                         which holds the only surviving copy of a review once
- *                         the App Store stops serving it; and the BigQuery
- *                         connection, whose credential nothing else can supply
+ *                         the App Store stops serving it; the \`rank_*\` tables,
+ *                         since a past day's search results cannot be re-read;
+ *                         and the BigQuery connection, whose credential nothing
+ *                         else can supply
  *   5. affiliate ledger — the `affiliate_*` cluster: who refers merchants, which
  *                         merchant each one referred, and what that has earned
  *
@@ -839,6 +841,107 @@ CREATE TABLE IF NOT EXISTS app_review_snapshots (
   rating_count INTEGER,
   PRIMARY KEY (app_id, captured_at)
 ) WITHOUT ROWID;
+
+-- Keyword rank tracking: where each app sits in the App Store's search results
+-- for a keyword, once a day.
+--
+-- Role 4, durable, and for the plainest reason of any table here: yesterday's
+-- search results cannot be asked for today. Every row is the only copy.
+--
+-- Four tables, split so the one that grows stays narrow. A day of one keyword
+-- is up to a hundred positions, so \`rank_positions\` holds three integers and a
+-- date and nothing else; the keyword's text and the app's name live once each,
+-- in the two small tables beside it.
+--
+-- \`rank_keywords\`: what is being searched for. Stored folded (lower case,
+-- single spaces), which is how the search box treats it. \`active = 0\` is a
+-- keyword somebody stopped tracking: its history stays, and adding it again
+-- picks up where it left off. \`source\` is 'manual' or 'traffic' (taken from
+-- the searches that brought visitors to a listing).
+CREATE TABLE IF NOT EXISTS rank_keywords (
+  id         INTEGER PRIMARY KEY,
+  keyword    TEXT NOT NULL UNIQUE,
+  source     TEXT NOT NULL DEFAULT 'manual',
+  active     INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+
+-- Whose list a keyword is on: which of the partner's own listings follow it.
+--
+-- Each own app has its own keyword list. A keyword with no row here belongs to
+-- every one of them, which is what a keyword added before any listing was
+-- mapped is. \`handle\` is an \`app_listings\` handle; a row naming a listing that
+-- has since been unmapped is ignored when read. The daily search is per
+-- keyword, not per row here — one request ranks every app.
+CREATE TABLE IF NOT EXISTS rank_keyword_apps (
+  keyword_id INTEGER NOT NULL,
+  handle     TEXT NOT NULL,
+  PRIMARY KEY (keyword_id, handle)
+) WITHOUT ROWID;
+
+-- Keywords somebody took off a list, so that nothing automatic puts them back.
+--
+-- Two things add keywords without being asked — the top searches in a
+-- listing's own traffic, and the keyword files a deployment ships — and both
+-- would otherwise re-add tomorrow whatever was removed today. \`handle\` is the
+-- listing whose list it was removed from, or '' for "from every list". Adding
+-- the keyword again by hand clears the row.
+CREATE TABLE IF NOT EXISTS rank_keyword_removed (
+  keyword_id INTEGER NOT NULL,
+  handle     TEXT NOT NULL,
+  PRIMARY KEY (keyword_id, handle)
+) WITHOUT ROWID;
+
+-- Every app that has appeared in a tracked search, and the ones being watched.
+--
+-- \`tracked = 1\` is an App Store link somebody entered to follow — a
+-- competitor, usually. The partner's own apps are not flagged here: they are
+-- whatever \`app_listings\` maps, read at query time, so mapping a listing is
+-- all it takes to start following it. \`name\`, \`rating\` and \`review_count\`
+-- are as of the last result the app appeared in.
+CREATE TABLE IF NOT EXISTS rank_apps (
+  id           INTEGER PRIMARY KEY,
+  handle       TEXT NOT NULL UNIQUE,
+  name         TEXT,
+  rating       REAL,
+  review_count INTEGER,
+  tracked      INTEGER NOT NULL DEFAULT 0,
+  tracked_at   TEXT,
+  updated_at   TEXT NOT NULL
+);
+
+-- One check of one keyword on one day. \`day\` is a calendar date in the
+-- reporting timezone.
+--
+-- \`complete = 1\` means every page was read and \`rank_positions\` holds the
+-- result; an app with no position on a complete day was outside the first
+-- \`ranked\` results, which is a different statement from "not checked". A check
+-- that failed leaves \`complete = 0\`, the reason in \`error\`, and no positions —
+-- half a result would put every app from the missing pages "outside the top".
+CREATE TABLE IF NOT EXISTS rank_runs (
+  keyword_id    INTEGER NOT NULL,
+  day           TEXT NOT NULL,
+  captured_at   TEXT NOT NULL,
+  total_results INTEGER,
+  ranked        INTEGER NOT NULL DEFAULT 0,
+  ads           INTEGER NOT NULL DEFAULT 0,
+  complete      INTEGER NOT NULL DEFAULT 0,
+  error         TEXT,
+  PRIMARY KEY (keyword_id, day)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_rank_runs_day ON rank_runs (day);
+
+-- Organic position only: ads are counted on the run and never ranked.
+CREATE TABLE IF NOT EXISTS rank_positions (
+  keyword_id INTEGER NOT NULL,
+  day        TEXT NOT NULL,
+  rank       INTEGER NOT NULL,
+  app_id     INTEGER NOT NULL,
+  PRIMARY KEY (keyword_id, day, rank)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_rank_positions_app ON rank_positions (app_id, day, keyword_id);
 
 -- The BigQuery *account*: the credential and the project, and nothing about
 -- where any one app's data lives.

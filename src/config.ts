@@ -613,6 +613,26 @@ export interface Config {
      */
     reviewSweepHours: number;
     /**
+     * How many pages of search results a keyword's daily rank check reads.
+     *
+     * A page is 24 results, so the default of 4 follows every app in the first
+     * 96. It is also the whole cost of the feature to the App Store — pages
+     * times keywords is the number of requests a day — which is why it is
+     * capped at 10 rather than left open. 0 switches rank tracking off.
+     */
+    keywordRankPages: number;
+    /**
+     * How many of a listing's top App Store searches are followed without
+     * anyone asking. Read from the listing's own traffic once a day; 0 leaves
+     * every keyword to be added by hand.
+     */
+    keywordAutoFollow: number;
+    /**
+     * Where keyword files live: `<listing handle>.txt`, one keyword per line.
+     * Loaded on every sync, so a deployment's lists arrive with the deploy.
+     */
+    keywordRankDir: string;
+    /**
      * How old an event may be and still be worth announcing.
      *
      * The delivery ledger stops anything being said twice, but it cannot stop
@@ -722,6 +742,9 @@ export function getConfig(): Config {
       cacheTtlSeconds: int('CACHE_TTL_SECONDS', 600),
       syncIntervalMinutes: nonNegative('SYNC_INTERVAL_MINUTES', 5),
       reviewSweepHours: nonNegative('REVIEW_SWEEP_HOURS', 24),
+      keywordRankPages: Math.min(nonNegative('KEYWORD_RANK_PAGES', 4), 10),
+      keywordAutoFollow: Math.min(nonNegative('KEYWORD_AUTO_FOLLOW', 20), 100),
+      keywordRankDir: path.resolve(optional('KEYWORD_RANK_DIR', './config/rank-keywords')),
       notificationMaxAgeHours: nonNegative('NOTIFICATION_MAX_AGE_HOURS', 24),
       trustProxy: bool('TRUST_PROXY', false),
       // Defaults to today's compiled-in behaviour, so nothing changes silently

@@ -54,6 +54,9 @@ const CustomerDetail = lazy(() =>
   import('./components/CustomerDetail').then((m) => ({ default: m.CustomerDetail })),
 );
 const Listings = lazy(() => import('./components/Listings').then((m) => ({ default: m.Listings })));
+const KeywordRanks = lazy(() =>
+  import('./components/KeywordRanks').then((m) => ({ default: m.KeywordRanks })),
+);
 const PlanIntervals = lazy(() =>
   import('./components/PlanIntervals').then((m) => ({ default: m.PlanIntervals })),
 );
@@ -474,6 +477,9 @@ function Dashboard({ onLogout }: { onLogout?: () => void }) {
   const isNotifications = page.kind === 'notifications';
   const isReviews = page.kind === 'reviews';
   const isListings = page.kind === 'listings';
+  // Read from App Store search rather than the Partner API, on its own daily
+  // clock: no shared window, and not empty just because no sync has landed.
+  const isRanks = page.kind === 'ranks';
   const isPlanIntervals = page.kind === 'plan-intervals';
   const isBigQuery = page.kind === 'bigquery';
   const isOrganizations = page.kind === 'organizations';
@@ -501,6 +507,7 @@ function Dashboard({ onLogout }: { onLogout?: () => void }) {
     !isCustomers &&
     !isNotifications &&
     !isListings &&
+    !isRanks &&
     !isPlanIntervals &&
     !isBigQuery &&
     !isOrganizations &&
@@ -1003,6 +1010,7 @@ function Dashboard({ onLogout }: { onLogout?: () => void }) {
         {!outage &&
         !isNotifications &&
         !isListings &&
+        !isRanks &&
         !isPlanIntervals &&
         !isReviews &&
         !isBigQuery &&
@@ -1093,6 +1101,12 @@ function Dashboard({ onLogout }: { onLogout?: () => void }) {
         {isListings ? (
           <Chunk>
             <Listings />
+          </Chunk>
+        ) : null}
+
+        {isRanks ? (
+          <Chunk>
+            <KeywordRanks />
           </Chunk>
         ) : null}
 

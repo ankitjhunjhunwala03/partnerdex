@@ -66,6 +66,9 @@ export function resetEnvironment(overrides: Record<string, string> = {}): void {
   // otherwise be too old to announce. The cap has its own tests, which set it
   // explicitly and supply a clock.
   process.env.NOTIFICATION_MAX_AGE_HOURS = '0';
+  // Nowhere, so the keyword files in this checkout are never loaded into a
+  // fixture. The tests that are about them point it at a folder of their own.
+  process.env.KEYWORD_RANK_DIR = '/nonexistent/partnerdex-test-keywords';
   for (const [key, value] of Object.entries(overrides)) process.env[key] = value;
   resetConfig();
 }

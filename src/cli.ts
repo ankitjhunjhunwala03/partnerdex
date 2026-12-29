@@ -22,6 +22,18 @@ import {
 } from './notifications/onboarding.js';
 import { issueSetPasswordLink } from './server/portalAuth.js';
 import { runValidators } from './validate.js';
+import fs from 'node:fs';
+import {
+  addKeywords,
+  listKeywords,
+  listTrackedApps,
+  normalizeKeyword,
+  ownHandle,
+  RankError,
+  removeKeyword,
+  trackApp,
+} from './ranks/store.js';
+import { syncKeywordRanks } from './ranks/sync.js';
 
 const USAGE = `partnerdex - self-hosted analytics for your Shopify apps
 
@@ -38,6 +50,16 @@ Usage:
   partnerdex import-affiliates --exports=<dir> [--dry-run] [--app=<mantleAppId>=<appId>]
                                  [--listing=<mantleProgramId>=<listingUrl>]
                                  Import the Mantle affiliate export into the ledger
+  partnerdex ranks check [--force]
+                                 Run the daily App Store keyword rank check now
+  partnerdex ranks add <keyword>... [--file=<path>] [--app=<handle>]
+                                 Follow keywords (a file holds one per line), for
+                                 one of your apps or, with no --app, for all
+  partnerdex ranks remove <keyword>... [--file=<path>] [--app=<handle>]
+                                 Stop following keywords, for one app or for all
+  partnerdex ranks follow <app-store-url>...
+                                 Follow another app's rank alongside your own
+  partnerdex ranks list          Show the followed keywords and apps
   partnerdex query <metric> [--period=last_12_months] [--interval=month] [--asOf=YYYY-MM-DD]
 
 Metrics:
@@ -177,6 +199,14 @@ async function main(): Promise<void> {
       }
       // Said out loud rather than left to the settings page: a funnel that is
       // quietly missing one app looks like an app nobody visits.
+      if (result.ranks.checked > 0 || result.ranks.failed > 0) {
+        console.log(
+          `Keyword ranks: ${result.ranks.checked} keyword(s) checked, ` +
+            `${result.ranks.failed} failed.`,
+        );
+      }
+      if (result.ranks.stopped) console.log(`Keyword ranks stopped early: ${result.ranks.stopped}`);
+
       for (const skip of result.listing.skipped) {
         console.log(`Listing traffic skipped for app ${skip.appId}: ${skip.reason}`);
       }
@@ -216,6 +246,112 @@ async function main(): Promise<void> {
     case 'serve':
       serve();
       break;
+
+    /**
+     * Keyword rank tracking from a terminal.
+     *
+     * The dashboard does all of this too. It is here for the two things a
+     * terminal is better at: loading a long keyword list from a file, and
+     * running the day's check without waiting for — or running — a whole sync.
+     */
+    case 'ranks': {
+      const [action = 'list', ...words] = rest.filter((arg) => !arg.startsWith('--'));
+      const db = getDb();
+
+      // Each app has its own keyword list; `--app` says whose. A handle or any
+      // URL of the listing.
+      const app = flags.app && flags.app !== 'true' ? ownHandle(flags.app, db) : undefined;
+      const fromFile = flags.file ? fs.readFileSync(flags.file, 'utf8').split(/\r?\n/) : [];
+      // A line starting with "#" is a comment, so a keyword file can say why
+      // each group is in it.
+      const listed = [...words, ...fromFile].filter((line) => !line.trim().startsWith('#'));
+      const whose = app ? ` for ${app}` : '';
+
+      if (action === 'add') {
+        const result = addKeywords(listed, { handle: app, db });
+        console.log(
+          `Following ${result.added.length} new keyword(s)${whose}; ` +
+            `${result.existing.length} were already followed.`,
+        );
+        break;
+      }
+
+      if (action === 'remove') {
+        const wanted = new Set(listed.map(normalizeKeyword).filter(Boolean));
+        if (wanted.size === 0) {
+          console.error('Usage: partnerdex ranks remove <keyword>... [--file=<path>] [--app=<handle>]');
+          process.exitCode = 1;
+          break;
+        }
+        let removed = 0;
+        for (const keyword of listKeywords(db, app)) {
+          if (wanted.has(keyword.keyword) && removeKeyword(keyword.id, { handle: app, db })) {
+            removed += 1;
+          }
+        }
+        console.log(
+          `Stopped following ${removed} keyword(s)${whose}; ` +
+            `${wanted.size - removed} were not on the list. Their history is kept.`,
+        );
+        break;
+      }
+
+      if (action === 'follow') {
+        if (words.length === 0) {
+          console.error('Usage: partnerdex ranks follow <app-store-url>...');
+          process.exitCode = 1;
+          break;
+        }
+        for (const url of words) {
+          const app = trackApp(url, db);
+          console.log(`Following ${app.handle}.`);
+        }
+        break;
+      }
+
+      if (action === 'check') {
+        const started = Date.now();
+        const result = await syncKeywordRanks(db, {
+          force: flags.force === 'true',
+          onProgress: (message) => console.log(message),
+        });
+        console.log(
+          `\nDone in ${Math.round((Date.now() - started) / 1000)}s: ` +
+            `${result.checked} keyword(s) checked, ${result.failed} failed, ` +
+            `${result.positions} position(s) recorded.`,
+        );
+        if (result.followed > 0) {
+          console.log(`${result.followed} keyword(s) were added from keyword files and listing traffic.`);
+        }
+        if (result.checked === 0 && result.failed === 0 && !result.stopped) {
+          console.log('Nothing was due: every followed keyword already has a check today.');
+        }
+        if (result.failed > 0) process.exitCode = 1;
+        break;
+      }
+
+      if (action === 'list') {
+        const keywords = listKeywords(db);
+        const apps = listTrackedApps(db);
+        console.log(`Apps followed (${apps.length})`);
+        for (const app of apps) console.log(`  ${app.own ? 'own ' : '    '} ${app.handle}`);
+        const own = apps.filter((entry) => entry.own);
+        if (own.length === 0) {
+          console.log(`\nKeywords followed (${keywords.length})`);
+          for (const keyword of keywords) console.log(`  ${keyword.keyword}`);
+        }
+        for (const entry of own) {
+          const list = listKeywords(db, entry.handle);
+          console.log(`\nKeywords for ${entry.handle} (${list.length})`);
+          for (const keyword of list) console.log(`  ${keyword.keyword}`);
+        }
+        break;
+      }
+
+      console.error(`Unknown ranks command "${action}". Try: check, add, follow, list.`);
+      process.exitCode = 1;
+      break;
+    }
 
     case 'validate': {
       const findings = runValidators();
@@ -410,7 +546,11 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  if (error instanceof ConfigError || error instanceof PartnerApiError) {
+  if (
+    error instanceof ConfigError ||
+    error instanceof PartnerApiError ||
+    error instanceof RankError
+  ) {
     console.error(`\n${error.message}`);
     process.exitCode = 1;
     return;

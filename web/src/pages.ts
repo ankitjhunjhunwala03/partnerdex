@@ -98,6 +98,7 @@ export interface PageSpec {
     | 'notifications'
     | 'reviews'
     | 'listings'
+    | 'ranks'
     | 'plan-intervals'
     | 'funnel'
     | 'segments'
@@ -485,6 +486,15 @@ const SEGMENTS: PageSpec = {
   filters: ['org', 'app', 'range'],
 };
 
+const RANKS: PageSpec = {
+  id: 'ranks',
+  label: 'Keyword ranks',
+  title: 'Keyword ranks',
+  blurb: 'Where your apps and the ones you follow sit in App Store search, keyword by keyword, day by day.',
+  kind: 'ranks',
+  cards: [],
+};
+
 const LISTINGS: PageSpec = {
   id: 'listings',
   label: 'App listings',
@@ -625,7 +635,7 @@ export function infoFor(card: CardSpec): string | undefined {
 
 export const NAV: NavGroup[] = [
   { label: '', pages: [OVERVIEW, CUSTOMERS] },
-  { label: 'Reports', pages: [REVENUE, SUBSCRIPTIONS, CHURN, RETENTION, FUNNEL, SEGMENTS, REVIEWS] },
+  { label: 'Reports', pages: [REVENUE, SUBSCRIPTIONS, CHURN, RETENTION, FUNNEL, SEGMENTS, REVIEWS, RANKS] },
   { label: 'Affiliates', pages: [AFFILIATE_PROGRAMS, AFFILIATES, REFERRALS, CLAIMS, PAYOUTS] },
   { label: 'Settings', pages: [ORGANIZATIONS, LISTINGS, PLAN_INTERVALS, BIGQUERY, NOTIFICATIONS] },
 ];

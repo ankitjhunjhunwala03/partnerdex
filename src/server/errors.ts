@@ -5,6 +5,7 @@ import { NotificationError } from '../notifications/store.js';
 import { ListingError } from '../appstore/listings.js';
 import { BigQueryError } from '../bigquery/connection.js';
 import { OrganizationError } from '../orgs/store.js';
+import { RankError } from '../ranks/store.js';
 
 /**
  * The one place an exception becomes a status code.
@@ -31,6 +32,10 @@ export function sendError(response: express.Response, error: unknown): void {
     return;
   }
   if (error instanceof OrganizationError) {
+    response.status(error.status).json({ error: error.message });
+    return;
+  }
+  if (error instanceof RankError) {
     response.status(error.status).json({ error: error.message });
     return;
   }

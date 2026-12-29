@@ -27,5 +27,8 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
+# Keyword files for rank tracking, one per listing. Read at sync time, so the
+# lists a deployment follows arrive with the image.
+COPY config ./config
 EXPOSE 8787
 CMD ["node", "dist/cli.js", "serve"]

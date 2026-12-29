@@ -1,0 +1,399 @@
+/* Keyword ranks: the keyword-by-app grid, a keyword's panel, and the two lists. */
+
+.rank-tools {
+  padding-top: 0;
+  margin-bottom: var(--space-3);
+}
+
+.rank-tools .control-search {
+  flex: 1 1 180px;
+  max-width: 280px;
+}
+
+/* One height for every field in the row, so their labels share a baseline. */
+.rank-tools .control > :is(select, input) {
+  box-sizing: border-box;
+  height: 36px;
+}
+
+/* ------------------------------------------------------------------ grid */
+
+.rank-table {
+  font-size: 13px;
+}
+
+/* A few columns of figures, kept near the keywords they belong to. */
+.rank-table-narrow {
+  width: min(100%, 760px);
+}
+
+/*
+ * Child combinators throughout: a keyword's panel holds a table of its own, and
+ * none of the grid's column rules are meant for it.
+ */
+.rank-table > * > tr > th,
+.rank-table > * > tr > td {
+  padding: 8px 10px;
+  vertical-align: middle;
+}
+
+.rank-table > * > tr > th:last-child,
+.rank-table > * > tr > td:last-child {
+  padding-right: var(--card-px);
+}
+
+/* The keywords stay put while the apps scroll. */
+.rank-table > * > tr > th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 220px;
+  max-width: 340px;
+  padding-left: var(--card-px);
+  background: var(--surface-1);
+  white-space: normal;
+}
+
+.rank-table > tbody > tr > th {
+  font-weight: 400;
+}
+
+.rank-table > thead > tr > th {
+  vertical-align: bottom;
+  max-width: 180px;
+  white-space: normal;
+}
+
+.rank-summary th,
+.rank-summary td {
+  border-bottom: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.rank-row-open th,
+.rank-row-open td {
+  border-bottom-color: transparent;
+}
+
+.rank-keyword {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.rank-keyword:hover {
+  color: var(--brand-accent);
+}
+
+.rank-keyword:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.rank-caret {
+  color: var(--muted);
+  font-size: 11px;
+  width: 10px;
+}
+
+.rank-status {
+  display: block;
+  margin: 2px 0 0 16px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Carries the word "failed" as well as the colour. */
+.rank-status.bad {
+  color: var(--delta-down);
+}
+
+/* Position and its change on one line, the history beneath. */
+.rank-cell-line {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.rank-figure {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.rank-out,
+.rank-pending {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/*
+ * Direction is the arrow and the word; the colour only repeats it. The figure
+ * beside it stays in the text ink.
+ */
+.rank-move {
+  min-width: 30px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+}
+
+.rank-move.up {
+  color: var(--delta-up);
+}
+
+.rank-move.down {
+  color: var(--delta-down);
+}
+
+.rank-spark {
+  display: block;
+  width: 64px;
+  height: 18px;
+  margin: 3px 0 0 auto;
+}
+
+.rank-spark polyline {
+  stroke: var(--text-secondary);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.rank-spark circle {
+  fill: var(--text-secondary);
+}
+
+.rank-spark .rank-spark-end {
+  fill: var(--brand-accent);
+}
+
+/* ------------------------------------------------------ a keyword's panel */
+
+.rank-table > tbody > .rank-panel-row > td {
+  padding: 0 var(--card-px) var(--space-4);
+  text-align: left;
+  white-space: normal;
+  background: var(--surface-1);
+}
+
+.rank-panel {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: var(--space-4);
+  background: var(--surface-2);
+  /* The panel is as wide as the card, not as wide as a table that scrolls. */
+  max-width: min(1100px, calc(100vw - 96px));
+  position: sticky;
+  left: var(--card-px);
+}
+
+.rank-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  list-style: none;
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.rank-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rank-note {
+  margin: var(--space-2) 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.rank-panel-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.rank-panel-sub {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.rank-results {
+  width: auto;
+  min-width: min(100%, 560px);
+  font-size: 13px;
+}
+
+.rank-results th,
+.rank-results td {
+  padding: 5px 0;
+  text-align: left;
+  background: none;
+}
+
+.rank-results th + th,
+.rank-results td + td {
+  padding-left: var(--space-4);
+}
+
+.rank-results th:first-child,
+.rank-results td:first-child {
+  padding-left: 0;
+}
+
+.rank-results-rank {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.rank-results-app {
+  white-space: normal;
+}
+
+.rank-results-app a {
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.rank-results-app a:hover {
+  color: var(--brand-accent);
+  text-decoration: underline;
+}
+
+.rank-followed .rank-results-app a {
+  font-weight: 600;
+}
+
+.rank-pill {
+  margin-left: 8px;
+}
+
+.rank-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+.rank-panel-actions .rank-note {
+  margin: 0;
+}
+
+/* -------------------------------------------------------------- the lists */
+
+.rank-apps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+}
+
+.rank-apps li {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rank-apps a {
+  color: var(--text-primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.rank-apps a:hover {
+  color: var(--brand-accent);
+  text-decoration: underline;
+}
+
+.rank-apps .rank-pill {
+  margin-left: 0;
+}
+
+.rank-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 84px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.rank-textarea:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+  border-color: var(--brand);
+}
+
+.rank-suggest .rank-panel-title {
+  margin-top: var(--space-2);
+}
+
+.rank-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rank-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 12px;
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.rank-chip:hover:not(:disabled) {
+  border-color: var(--brand);
+  color: var(--brand-accent);
+}
+
+.rank-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.rank-chip-count {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}

@@ -26,6 +26,7 @@ import {
 import { recordUsageChargeNames } from '../usage/chargeTypes.js';
 import { rebuildDerivedTables } from './derive.js';
 import { syncReviews, type ReviewSyncResult } from '../appstore/ingest.js';
+import { syncKeywordRanks, type RankSyncResult } from '../ranks/sync.js';
 import { syncListingEvents, type ListingSyncResult } from '../bigquery/ingest.js';
 import { syncPlanSources, type PlanSyncResult } from '../merchants/planSources.js';
 import { syncAffiliates, type AffiliateSyncResult } from '../affiliates/pipeline.js';
@@ -448,6 +449,7 @@ export interface SyncResult {
   listing: ListingSyncResult;
   plans: PlanSyncResult;
   affiliates: AffiliateSyncResult;
+  ranks: RankSyncResult;
 }
 
 /**
@@ -728,6 +730,22 @@ async function runSyncReported(options: SyncOptions, reporter: SyncReporter): Pr
     onProgress(`Affiliate pipeline skipped: ${affiliates.error}`);
   }
 
+  /*
+   * Keyword ranks, after everything else and for that reason.
+   *
+   * Nothing above reads them, and on the first pass of each day this is a few
+   * minutes of one-a-second requests to the App Store's search — which no
+   * revenue figure should be kept waiting behind. Every other pass of the day
+   * finds the keywords already checked and returns without a request. It does
+   * not throw: a failed check is recorded on its keyword and shown there.
+   */
+  const ranks = await reporter.phase(
+    'ranks',
+    null,
+    () => syncKeywordRanks(db, { onProgress }),
+    (result) => ({ checked: result.checked, failed: result.failed, positions: result.positions }),
+  );
+
   if (failures.length > 0) {
     throw new Error(
       `${failures.length} of ${orgs.length} organization(s) failed to sync: ` +
@@ -745,6 +763,7 @@ async function runSyncReported(options: SyncOptions, reporter: SyncReporter): Pr
     listing,
     plans,
     affiliates,
+    ranks,
     ...derived,
   };
 }

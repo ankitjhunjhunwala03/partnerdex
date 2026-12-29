@@ -17,6 +17,7 @@ PartnerDex provides a privacy-first, fully customizable, self-hosted analytics d
 - **Self-Hosted & Private:** All fetched data is stored in a local SQLite database on your own infrastructure. No third-party servers are involved.
 - **Comprehensive Lifecycle Insights:** Reconstructs detailed customer lifecycles, uninstall timelines, trials, churn, App Store reviews, and revenue analytics.
 - **Install Funnel:** Listing page view → Add app click → install → trial → conversion, with the count and step-over-step conversion for every period. The two pre-install steps are read from the GA4 BigQuery export; where that is not connected they are reported as unmeasurable rather than as zero.
+- **Keyword Ranks:** Where your apps, and any others you follow, sit in App Store search for each keyword you choose, recorded once a day so you can see which way each one is moving.
 - **Slack Notifications:** Real-time, deduplicated alerts for subscription events (starts, upgrades, churn) and App Store review changes.
 - **CLI & HTTP API:** Query metrics directly from the command line, export custom intervals, or connect your own reporting tools.
 
@@ -186,8 +187,30 @@ npm run rebuild
 ### App Store Reviews Tracking
 Since the Partner API does not include review data, PartnerDex crawls the public Shopify App Store listing.
 - **Setup:** Map your apps to their listing URLs in the **App listings** settings page in the dashboard.
-- **Syncing:** Crawling is sequential, rate-limited, and obeys `robots.txt`. Gaps in reviews (indicating a deleted or removed review) are detected via daily deep sweeps (`REVIEW_SWEEP_HOURS`).
+- **Syncing:** Crawling of listing and review pages is sequential, rate-limited, and obeys `robots.txt`. Gaps in reviews (indicating a deleted or removed review) are detected via daily deep sweeps (`REVIEW_SWEEP_HOURS`).
 - **Attribution:** Reviews are matched to customer database entries by unique installer store name. Unmatched reviews can be linked manually via the UI.
+
+### Keyword Rank Tracking
+The **Keyword ranks** page records where apps sit in App Store search, once a day, for the keywords you choose.
+- **Apps:** Your own listings (from **App listings**) are always followed. Add any other app by pasting its App Store link. With more than one listing of your own, the page shows one at a time — pick it with the **App** control — beside the apps you follow by link.
+- **Keywords:** Each of your apps has its own list, filled three ways. The same keyword can be on two apps' lists and is still searched once. Up to 200 keywords in all.
+  - *By hand:* type or paste keywords, one per line, into the list of the app chosen at the top.
+  - *From traffic, automatically:* with BigQuery connected, the `KEYWORD_AUTO_FOLLOW` (default 20) App Store searches that brought the most merchants to a listing in the last 90 days are added to that app's list once a day. A search needs at least 3 visits. The page lists the rest as one-click suggestions.
+  - *From files:* `config/rank-keywords/<listing handle>.txt`, a keyword per line and `#` for comments, is loaded into that app's list on every sync, so a list ships with a deploy. Set `KEYWORD_RANK_DIR` to keep the files elsewhere.
+- **Removing:** A keyword you stop following is not added back by traffic or by a file. Adding it again yourself brings it back, with its history.
+- **What is stored:** The whole first `KEYWORD_RANK_PAGES` pages of results (24 per page, 4 pages by default), ads left out. So an app you start following later has a history going back to when each keyword was first checked.
+- **Reading it:** A rank is the position a signed-out visitor sees. `>96` means the keyword was checked and the app was not in the results read; `…` means not checked yet. The arrow compares with the previous check, 7 days ago or 30 days ago.
+- **When it runs:** On the first sync of each day in `REPORTING_TIMEZONE`, after everything else. A keyword added later in the day is checked by the next sync. A failed check is retried after an hour, and two failures in a row stop the run for an hour.
+- **robots.txt:** Search result pages (`/search?q=…`) are covered by the `*q=*` rule in `apps.shopify.com/robots.txt`, unlike the listing and review pages above. Following keywords is therefore a choice you make. The cost to the App Store is `KEYWORD_RANK_PAGES` requests per keyword per day, one at a time and a second apart. Set `KEYWORD_RANK_PAGES=0` to switch it off.
+
+From a terminal:
+```bash
+npx partnerdex ranks add --app=your-app-handle "free gift" "volume discount"   # or --file=keywords.txt, one per line
+npx partnerdex ranks remove --app=your-app-handle "volume discount"
+npx partnerdex ranks follow https://apps.shopify.com/another-app
+npx partnerdex ranks check                                # today's check, without a full sync
+npx partnerdex ranks list
+```
 
 ### Shopify Plans
 The Partner API does not include a store's own Shopify plan, so **Segments → Shopify plan data** reads it from your apps. Segments and Customers can both be filtered by it.
@@ -312,6 +335,7 @@ Endpoints:
 - `GET /api/metrics/:metric`: Retrieve details and historical timeseries for a specific metric.
 - `GET /api/customers`: Search and list customer profiles and timelines.
 - `GET /api/reviews`: List reviews, ratings, and linking statuses.
+- `GET /api/ranks`: Every followed keyword against every followed app, with each pair's daily history. `GET /api/ranks/keywords/:id` lists everyone in the latest results for one keyword (`compare` is how many days back to compare with; 0 is the previous check). `POST /api/ranks/keywords` (`{ "keywords": [...], "handle": "your-app-handle" }`) adds to one app's keyword list, and `DELETE /api/ranks/keywords/:id?handle=` takes one off it; leave `handle` out to act on every app's list. `POST /api/ranks/apps` (`{ "url": "..." }`) and `DELETE /api/ranks/apps/:handle` follow and unfollow an app. `GET /api/ranks/traffic` gives listing visits per keyword and the searches worth following next.
 - `GET /api/funnel`: The five funnel steps with per-period counts and conversions. Takes `granularity` (`day`, `week`, `month`, `previous_7_days`), plus the usual `period`/`start`/`end`/`appIds`. With BigQuery connected, `acquisition.channels[]` gives installs, paying shops and current MRR per source / medium, and each channel's `byCampaign[]` gives the same three figures per campaign. Installs whose visit named no campaign count toward the channel only.
 - `GET /api/funnel/apps`: Apps the funnel can be read for — those with a GA4 dataset configured. This is what the page's App filter offers.
 - `GET /api/bigquery`: BigQuery account state and per-app sources. The service-account key is write-only and never appears in a response. `POST /api/bigquery/check` verifies the account and lists visible datasets; `POST /api/bigquery/apps/:appId/check` verifies one app's dataset.
@@ -338,7 +362,8 @@ Partner API ──┬── app.events ─────┐
 - `src/partner/`: GraphQL client and API integration.
 - `src/sync/`: Ingestion, pagination, and write-time normalization.
 - `src/metrics/`: Core metric reports and timeseries range calculations.
-- `src/appstore/`: Web scraper for App Store listings and reviews.
+- `src/appstore/`: Web scraper for App Store listings, reviews and search results.
+- `src/ranks/`: Keyword rank tracking: the keyword and app lists, the daily check, and its history.
 - `src/bigquery/`: GA4 export connection, credential handling, and listing-traffic ingest.
 - `src/notifications/`: Slack webhook dispatcher and templates.
 - `web/`: Frontend dashboard single page application (Vite/React).
@@ -353,6 +378,7 @@ This utility checks source transaction parity, cross-foots reconstructed metrics
 ### Limitations
 - **Single Currency:** Transactions are summed as-is. Mixed currency billing is not converted.
 - **App Store Redesigns:** The review crawler parses raw HTML. Structural modifications by Shopify can affect review collection.
+- **Keyword Ranks:** Read from the search page as a signed-out visitor at the server's location, so a merchant who is signed in or elsewhere may see a slightly different order. Ads are left out of the ranking. A day the sync did not run has no rank and cannot be filled in later.
 - **Store Name Matching:** Matching App Store review authors with Shopify merchants is a best-effort heuristic based on store names.
 - **LTV Calculation:** Periods with zero churn will report an LTV of zero.
 - **Funnel Identity:** Steps 1–2 count browsers and steps 3–5 count shops; there is no per-merchant join across that seam, so the conversion between them is directional rather than a true per-visitor rate.

@@ -1,0 +1,91 @@
+# Keywords followed for AIOD Automatic Discount & Gift on the Keyword ranks page.
+#
+# The file is named after the listing's handle and is loaded into that app's
+# list on every sync, so adding a line and deploying is all it takes. Loading
+# only adds: a keyword removed in the dashboard is not put back, and deleting
+# a line here does not stop a keyword being followed.
+# A number in a comment is listing views from that App Store search, all time,
+# from GA4 (to 1 Nov 2026). "gap" is a search that sends nobody yet.
+
+# --- Brand: are we first for our own name?
+aiod
+aiod automatic discount
+all in one automatic discount
+
+# --- Automatic discounts (the core category)
+# 516, 250, 213, 100
+automatic discounts & gifts
+automatic discount
+automatic discounts
+automatic discount & gift
+# 128, 75
+discount
+discount app
+discount rules
+order discount
+cart discount
+automatic discount rules
+# gap
+discount code
+
+# --- Free gift / gift with purchase
+# 50, 39, 36, 24
+auto add to cart
+free gift with purchase
+gift with purchase
+free gift
+auto add to cart free gift
+add to cart free gift
+automatic free gift
+automatic gift
+gift
+
+# --- Buy X get Y
+bxgy
+buy x get y
+bogo
+buy 1 get 1
+# gap
+buy one get one
+
+# --- Volume, tiered and bulk pricing
+volume discount
+bulk discount
+# gap
+tiered discount
+quantity discount
+quantity breaks
+wholesale discount
+bundle discount
+
+# --- Stacking and Shopify Functions
+shopify functions
+discount functions
+shopify scripts
+# gap
+stackable discounts
+combine discounts
+
+# --- Showing the discount on the storefront
+show discount
+show discounted prices
+automatic discount display
+discount display
+discount badge
+discount progress bar
+# gap
+strikethrough price
+
+# --- Point of sale
+pos discount
+
+# --- Shipping, where this app's shipping discounts show up
+# 5
+shipping discount
+
+# --- Competitor names merchants searched before opening our listing
+monk
+discounty
+regios
+discount ninja
+bold discounts
