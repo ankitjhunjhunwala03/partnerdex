@@ -60,7 +60,8 @@ function decodeEntities(value: string): string {
   });
 }
 
-function attribute(markup: string, name: string): string | null {
+/** One attribute's value off a card, entities decoded. */
+export function cardAttribute(markup: string, name: string): string | null {
   const match = new RegExp(`${name}="([^"]*)"`).exec(markup);
   return match ? decodeEntities(match[1]!).trim() : null;
 }
@@ -81,7 +82,7 @@ function isSponsored(link: string | null): boolean {
 }
 
 function parseCard(markup: string): SearchResultApp | null {
-  const handle = attribute(markup, 'data-app-card-handle-value')?.toLowerCase() ?? '';
+  const handle = cardAttribute(markup, 'data-app-card-handle-value')?.toLowerCase() ?? '';
   // Same shape the listings page accepts. A card with no readable handle is
   // skipped rather than ranked under a guess.
   if (!/^[a-z0-9][a-z0-9-]*$/.test(handle)) return null;
@@ -93,24 +94,35 @@ function parseCard(markup: string): SearchResultApp | null {
 
   return {
     handle,
-    name: attribute(markup, 'data-app-card-name-value') || handle,
-    sponsored: isSponsored(attribute(markup, 'data-app-card-app-link-value')),
+    name: cardAttribute(markup, 'data-app-card-name-value') || handle,
+    sponsored: isSponsored(cardAttribute(markup, 'data-app-card-app-link-value')),
     rating: Number.isFinite(ratingValue) ? ratingValue : null,
     reviewCount: Number.isFinite(reviewCount) ? reviewCount : null,
   };
 }
 
-export function parseSearchPage(html: string): ParsedSearchPage {
+/**
+ * The markup of each app card on a page, in order.
+ *
+ * Search results and a developer's page are built from the same card, so both
+ * parsers cut the page up here.
+ */
+export function cardSegments(html: string): string[] {
   const anchors = [...html.matchAll(/data-controller="app-card"/g)];
-  const apps: SearchResultApp[] = [];
-
-  anchors.forEach((anchor, index) => {
+  return anchors.map((anchor, index) => {
     const start = anchor.index!;
-    // Bounded by the next card so a rating can never be read off a neighbour.
+    // Bounded by the next card so a field can never be read off a neighbour.
     const end = index + 1 < anchors.length ? anchors[index + 1]!.index! : html.length;
-    const card = parseCard(html.slice(start, end));
-    if (card) apps.push(card);
+    return html.slice(start, end);
   });
+}
+
+export function parseSearchPage(html: string): ParsedSearchPage {
+  const apps: SearchResultApp[] = [];
+  for (const markup of cardSegments(html)) {
+    const card = parseCard(markup);
+    if (card) apps.push(card);
+  }
 
   const count = /data-testid="app-count"[^>]*>\s*([\d,]+)/.exec(html);
   const total = count ? Number(count[1]!.replace(/,/g, '')) : Number.NaN;

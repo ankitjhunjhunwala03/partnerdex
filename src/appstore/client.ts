@@ -171,6 +171,24 @@ export async function fetchReviewsPage(handle: string, page: number): Promise<st
   });
 }
 
+/** An app's own listing page. */
+export async function fetchListingPage(handle: string): Promise<string> {
+  return fetchPage(`${HOST}/${handle}`, {
+    notFound: `No App Store listing at https://${new URL(HOST).host}/${handle}.`,
+  });
+}
+
+/**
+ * One page of a developer's public page — every app they have live on the App
+ * Store. Under `/partners/`, which robots.txt does not exclude.
+ */
+export async function fetchDeveloperPage(slug: string, page: number): Promise<string> {
+  const query = page > 1 ? `?page=${page}` : '';
+  return fetchPage(`${HOST}/partners/${slug}${query}`, {
+    notFound: `No developer page at https://${new URL(HOST).host}/partners/${slug}.`,
+  });
+}
+
 /** The search results URL for a keyword. Page numbers are 1-based. */
 export function searchPageUrl(keyword: string, page: number): string {
   const params = new URLSearchParams({ q: keyword });

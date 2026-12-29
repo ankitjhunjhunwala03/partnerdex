@@ -694,6 +694,27 @@ CREATE TABLE IF NOT EXISTS app_listings (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_listings_handle ON app_listings (handle);
 
+-- The apps the partner has live on the App Store, read from their public
+-- developer page.
+--
+-- This is the only place "public" can be learned. The Partner API describes an
+-- app by an id, a name and an api key and says nothing about whether it is
+-- published; the App Store, for its part, never shows a Partner app id. What
+-- joins the two is the api key: it is in the path of every listing's icon.
+-- \`api_key\` here against \`apps.api_key\` is therefore an exact match, not a
+-- guess from two names that are rarely spelled the same.
+--
+-- Disposable: rebuilt from the developer page about once a day. An app that is
+-- unpublished drops off that page and out of this table with it.
+CREATE TABLE IF NOT EXISTS public_listings (
+  api_key   TEXT PRIMARY KEY,
+  handle    TEXT NOT NULL,
+  name      TEXT NOT NULL,
+  -- The developer's slug: apps.shopify.com/partners/<developer>.
+  developer TEXT NOT NULL,
+  seen_at   TEXT NOT NULL
+) WITHOUT ROWID;
+
 -- The name the app gave each usage charge, from the Partner API's
 -- USAGE_CHARGE_APPLIED events ("Monthly BASIC base fee", "Annual STARTER base
 -- fee", "Usage charge for orders generated via ..."). The usage transaction

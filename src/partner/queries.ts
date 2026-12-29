@@ -6,7 +6,9 @@
  *   - `transactions` — the money actually charged and paid out (cash)
  *
  * The Partner API has no query that lists an organization's apps, so apps are
- * discovered from the `app` field on transactions and confirmed via `app(id:)`.
+ * discovered from the `app` field on transactions, from the subject of the
+ * organization's install events (`APP_DISCOVERY_QUERY`), and confirmed via
+ * `app(id:)`.
  */
 
 /** Money is nullable on several transaction types; always request both halves. */
@@ -197,6 +199,59 @@ export const ORGANIZATION_PROBE_QUERY = /* GraphQL */ `
             app { id name }
           }
         }
+      }
+    }
+  }
+`;
+
+/**
+ * Every app that somebody installed, across the whole organization.
+ *
+ * Transactions only ever name an app that has billed through Shopify, so an app
+ * that is free — or bills somewhere else — never appeared anywhere in this
+ * product: not in a report, and not in the list of apps a listing can be
+ * mapped to. The organization-wide `events` feed names the app on every
+ * install, whatever it charges, which makes installs the one thing every live
+ * app has.
+ *
+ * Installs only, newest first: the question is "which apps exist", and one
+ * event per app answers it.
+ *
+ * Both ends of the window are always sent. Given only a start, the feed answers
+ * with the thirty days *following* it and says nothing about the rest — so a
+ * ninety-day look with no end date silently returns the oldest third.
+ */
+export const APP_DISCOVERY_QUERY = /* GraphQL */ `
+  query PartnerdexAppDiscovery(
+    $after: String
+    $occurredAtMin: DateTime
+    $occurredAtMax: DateTime
+  ) {
+    events(
+      first: 100
+      after: $after
+      orderBy: OCCURRED_AT_DESC
+      filter: {
+        subjectType: APP
+        eventTypes: [RELATIONSHIP_INSTALLED]
+        occurredAtMin: $occurredAtMin
+        occurredAtMax: $occurredAtMax
+      }
+    ) {
+      edges {
+        node {
+          subject {
+            ... on AppReference {
+              id
+              name
+              apiKey
+            }
+          }
+        }
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
       }
     }
   }

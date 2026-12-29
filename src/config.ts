@@ -91,6 +91,26 @@ function appIds(): string[] {
  * sync before anyone opens the UI. It only fills in apps that have no row yet;
  * see `seedListingsFromConfig`.
  */
+/**
+ * `APP_STORE_DEVELOPER`: one or more developer pages, as a slug or as the URL
+ * of the page (`https://apps.shopify.com/partners/<slug>`), comma-separated.
+ */
+function appStoreDevelopers(): string[] {
+  const slugs: string[] = [];
+  for (const entry of optional('APP_STORE_DEVELOPER', '').split(',')) {
+    const slug = entry.trim().replace(/[?#].*$/, '').replace(/\/+$/, '').split('/').pop()?.toLowerCase() ?? '';
+    if (!slug) continue;
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) {
+      throw new ConfigError(
+        `APP_STORE_DEVELOPER entry "${entry.trim()}" is not a developer page. ` +
+          `It is the slug in https://apps.shopify.com/partners/<slug>.`,
+      );
+    }
+    slugs.push(slug);
+  }
+  return [...new Set(slugs)];
+}
+
 function appStoreHandles(): Record<string, string> {
   const raw = process.env.APP_STORE_HANDLES?.trim();
   if (!raw) return {};
@@ -595,6 +615,11 @@ export interface Config {
      * because there is no way to guess an app's listing slug from the API.
      */
     appStoreHandles: Record<string, string>;
+    /**
+     * The partner's developer pages on the App Store, as slugs. Normally found
+     * from a mapped listing; this is for an install that has none mapped yet.
+     */
+    appStoreDevelopers: string[];
   };
   runtime: {
     databasePath: string;
@@ -734,6 +759,7 @@ export function getConfig(): Config {
       appIds: appIds(),
       syncStartDate: isoDate('SYNC_START_DATE', '2015-01-01'),
       appStoreHandles: appStoreHandles(),
+      appStoreDevelopers: appStoreDevelopers(),
     },
     runtime: {
       databasePath: databasePath(),

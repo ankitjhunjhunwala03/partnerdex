@@ -32,9 +32,21 @@ export function listingsRouter(): express.Router {
       const db = getDb();
       seedListingsFromConfig(db);
 
-      const apps = db
-        .prepare('SELECT id, name FROM apps ORDER BY name')
-        .all() as Array<{ id: string; name: string }>;
+      // With each app, the listing the App Store says is its own — matched on
+      // the api key, so it is offered as the answer rather than as a guess.
+      const apps = (
+        db
+          .prepare(
+            `SELECT a.id AS id, a.name AS name, p.handle AS handle
+               FROM apps a
+               LEFT JOIN public_listings p ON p.api_key = a.api_key
+              ORDER BY a.name`,
+          )
+          .all() as Array<{ id: string; name: string; handle: string | null }>
+      ).map(({ handle, ...app }) => ({
+        ...app,
+        suggestedUrl: handle ? `https://apps.shopify.com/${handle}` : null,
+      }));
       const scoped = new Set(resolveScopedAppIds(db));
 
       response.json({

@@ -9,6 +9,7 @@ import {
   SYNCED_EVENT_TYPES,
   TRANSACTIONS_QUERY,
   USAGE_CHARGE_EVENTS_QUERY,
+  APP_DISCOVERY_QUERY,
 } from '../partner/queries.js';
 import { addDays, toUtcIso } from '../metrics/time.js';
 import { warmCurrencyProfiles } from '../metrics/context.js';
@@ -26,6 +27,7 @@ import {
 import { recordUsageChargeNames } from '../usage/chargeTypes.js';
 import { rebuildDerivedTables } from './derive.js';
 import { syncReviews, type ReviewSyncResult } from '../appstore/ingest.js';
+import { publicApiKeys, refreshPublicListings } from '../appstore/developer.js';
 import { syncKeywordRanks, type RankSyncResult } from '../ranks/sync.js';
 import { syncListingEvents, type ListingSyncResult } from '../bigquery/ingest.js';
 import { syncPlanSources, type PlanSyncResult } from '../merchants/planSources.js';
@@ -435,6 +437,132 @@ async function confirmApp(
   return true;
 }
 
+/** When an organization's apps were last looked for. */
+export function appDiscoveryKey(org: PartnerOrg): string {
+  return `org:${org.organizationId}:apps`;
+}
+
+/** How far back the first look for apps reads. */
+const APP_DISCOVERY_WINDOW_DAYS = 90;
+
+/** How often to look again. A new app is not news that cannot wait an hour. */
+const APP_DISCOVERY_INTERVAL_MS = 60 * 60_000;
+
+/** A ceiling on one look: 200 pages is 20,000 installs. */
+const APP_DISCOVERY_MAX_PAGES = 200;
+
+/**
+ * Find the organization's apps that no transaction has ever named.
+ *
+ * Apps used to be discovered from transactions alone, which meant a free app —
+ * or one that bills outside Shopify — did not exist as far as this product
+ * could tell. Every installed app shows up in the organization's install
+ * events, so those are read for the apps on them: the last ninety days the
+ * first time, and from the last look afterwards.
+ *
+ * Ninety days rather than all of history because the answer wanted is "which
+ * apps are alive", and an app nobody has installed in a quarter is not one a
+ * sweep of every install since 2015 would be worth. Such an app can still be
+ * named in `PARTNER_APP_IDS`.
+ *
+ * **Only apps that are public and live on the App Store are admitted this
+ * way.** Install events name everything the organization has ever built —
+ * development apps, internal test apps, an app still in review — and an
+ * organization's reports are not about those. An app's api key is matched
+ * against the partner's own developer page (see `appstore/developer.ts`); what
+ * is not listed there stays out. Apps with transactions are untouched by this:
+ * they were always in scope, public or not, and still are. When no developer
+ * page can be found at all, nothing new is admitted and the look is not
+ * recorded, so it happens in full once one can.
+ *
+ * Returns how many apps were new. Never throws for anything but a cancelled
+ * run: this is the newest query in the product and an older API version does
+ * not have it, and an organization whose apps all bill through Shopify has
+ * lost nothing by its absence.
+ */
+async function discoverApps(
+  db: Db,
+  org: PartnerOrg,
+  options: SyncOptions,
+  signal: AbortSignal,
+): Promise<number> {
+  const key = appDiscoveryKey(org);
+  const { syncedThrough: lastLook } = readSyncState(db, key);
+  const now = Date.now();
+
+  if (!options.full && lastLook && now - new Date(lastLook).getTime() < APP_DISCOVERY_INTERVAL_MS) {
+    return 0;
+  }
+
+  // From a day before the last look, not from it: an install can reach the
+  // feed some time after it happened, and re-reading a day costs a page.
+  const occurredAtMin = new Date(
+    lastLook && !options.full
+      ? new Date(lastLook).getTime() - 86_400_000
+      : now - APP_DISCOVERY_WINDOW_DAYS * 86_400_000,
+  ).toISOString();
+  // Always sent: with a start and no end, the feed returns only the thirty
+  // days after the start. See `APP_DISCOVERY_QUERY`.
+  const occurredAtMax = new Date(now).toISOString();
+
+  interface Page {
+    events?: {
+      edges?: Array<{ node?: { subject?: { id?: string; name?: string; apiKey?: string } | null } }>;
+      pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+    } | null;
+  }
+
+  const found = new Map<string, { id: string; name: string; apiKey?: string }>();
+  let after: string | null = null;
+
+  for (let page = 0; page < APP_DISCOVERY_MAX_PAGES; page += 1) {
+    const data: Page = await partnerQuery<Page>(
+      org,
+      APP_DISCOVERY_QUERY,
+      { after, occurredAtMin, occurredAtMax },
+      { signal },
+    );
+    const edges = data.events?.edges;
+    if (!Array.isArray(edges)) break;
+
+    for (const edge of edges) {
+      const subject = edge.node?.subject;
+      if (subject?.id && subject.name && !found.has(subject.id)) {
+        found.set(subject.id, { id: subject.id, name: subject.name, apiKey: subject.apiKey });
+      }
+    }
+
+    after = data.events?.pageInfo?.endCursor ?? null;
+    if (!data.events?.pageInfo?.hasNextPage || !after) break;
+  }
+
+  const known = new Set(
+    (db.prepare('SELECT id FROM apps').all() as Array<{ id: string }>).map((row) => row.id),
+  );
+  const unseen = [...found.values()].filter((app) => !known.has(gidTail(app.id)));
+
+  let fresh = 0;
+  if (unseen.length > 0) {
+    const canTell = await refreshPublicListings(db);
+    if (!canTell) {
+      (options.onProgress ?? noop)(
+        `[${org.label}] ${unseen.length} app(s) have installs but no transactions, and there is ` +
+          `no App Store developer page to check them against. Map one listing on the App ` +
+          `listings page, or set APP_STORE_DEVELOPER, and the public ones will be added.`,
+      );
+      return 0;
+    }
+    const live = publicApiKeys(db);
+    for (const app of unseen) {
+      if (!app.apiKey || !live.has(app.apiKey)) continue;
+      if (upsertApp(db, app, org.organizationId)) fresh += 1;
+    }
+  }
+
+  writeSyncState(db, key, { syncedThrough: new Date(now).toISOString() });
+  return fresh;
+}
+
 export interface SyncResult {
   /** The organization ids this run covered, in configured order. */
   orgs: string[];
@@ -500,7 +628,29 @@ async function syncOrg(
       );
     }
   } else {
-    onProgress(`[${org.label}] scope: every app with recorded transactions.`);
+    /*
+     * With no allowlist the scope is "every app in the organization", and
+     * transactions alone do not know every app — only the ones that have billed
+     * through Shopify. So the install events are asked first. A failure here is
+     * reported and passed over: the apps already known still sync.
+     */
+    try {
+      const fresh = await reporter.phase(
+        'apps',
+        org.label,
+        () => discoverApps(db, org, options, signal),
+        (apps) => ({ apps }),
+      );
+      if (fresh > 0) onProgress(`[${org.label}] found ${fresh} app(s) not seen before.`);
+    } catch (cause) {
+      if (signal.aborted) throw cause;
+      onProgress(
+        `[${org.label}] could not look for apps without transactions: ` +
+          `${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    }
+
+    onProgress(`[${org.label}] scope: every app in the organization.`);
     transactions += await reporter.phase(
       'transactions',
       org.label,
@@ -621,7 +771,9 @@ async function runSyncReported(options: SyncOptions, reporter: SyncReporter): Pr
 
   const appIds = resolveScopedAppIds(db);
   if (appIds.length === 0) {
-    onProgress('No apps discovered. Set PARTNER_APP_IDS if your apps have no transactions yet.');
+    onProgress(
+      'No apps discovered. Set PARTNER_APP_IDS if your apps have no transactions and no recent installs.',
+    );
   }
 
   // An id no organization claimed is the typo the old hard throw used to catch.

@@ -194,7 +194,7 @@ function AddListing({
   apps,
   onAdded,
 }: {
-  apps: Array<{ id: string; name: string }>;
+  apps: Array<{ id: string; name: string; suggestedUrl?: string | null }>;
   onAdded: (listing: AppListing) => void;
 }) {
   const [appId, setAppId] = useState('');
@@ -234,7 +234,7 @@ function AddListing({
             App
             <InfoTip label="App">
               The app from your Partner account that this listing belongs to. Choose Another app id
-              for an app that has no billing activity yet.
+              for an app that has no billing activity and is not live on the App Store.
             </InfoTip>
           </label>
           {other || apps.length === 0 ? (
@@ -252,13 +252,19 @@ function AddListing({
               id="listing-app"
               value={appId}
               onChange={(event) => {
-                // An app with no transactions yet never reaches the `apps`
+                // An app with no transactions and no recent installs never reaches the `apps`
                 // table, and it still has a listing worth watching.
                 if (event.target.value === '__other') {
                   setOther(true);
                   setAppId('');
                 } else {
                   setAppId(event.target.value);
+                  // The App Store says which listing this app is, so fill it
+                  // in — unless something has been typed that is not a
+                  // suggestion for another app.
+                  const suggestions = apps.map((app) => app.suggestedUrl ?? '');
+                  const next = apps.find((app) => app.id === event.target.value)?.suggestedUrl;
+                  if (next && (url.trim() === '' || suggestions.includes(url))) setUrl(next);
                 }
               }}
               required

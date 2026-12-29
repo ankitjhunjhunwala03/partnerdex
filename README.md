@@ -97,7 +97,7 @@ When running `npm start`, the background loop syncs the SQLite database every 5 
 ### Scope and Filtering (Choosing Apps)
 To configure which Shopify apps are included in the reports, set the `PARTNER_APP_IDS` variable in `.env`:
 - **When set:** Includes only the comma-separated list of specified Shopify App IDs. Useful for separating production apps from development or test instances.
-- **When empty:** Automatically resolves to every app that has ever appeared on a transaction.
+- **When empty:** Every app that has appeared on a transaction, plus every app that is public and live on the App Store and was installed in the last 90 days — so a free app, or one that bills outside Shopify, is included. Development and internal test apps are left out: an app found only through installs is admitted when its API key matches a listing on your App Store developer page. That page is found from any listing you have mapped; set `APP_STORE_DEVELOPER` to its slug or URL if none is mapped yet.
 - *Note: Test charges and test shops are automatically excluded from metrics.*
 
 ### The Reading Window (Range)

@@ -512,8 +512,11 @@ export interface AppListing {
 
 export interface ListingSettings {
   listings: AppListing[];
-  /** Apps in reporting scope, for the "which app is this?" picker. */
-  apps: Array<{ id: string; name: string }>;
+  /**
+   * Apps in reporting scope, for the "which app is this?" picker. `suggestedUrl`
+   * is the app's own listing when the App Store names it, matched by api key.
+   */
+  apps: Array<{ id: string; name: string; suggestedUrl?: string | null }>;
 }
 
 export const fetchListings = (): Promise<ListingSettings> =>
