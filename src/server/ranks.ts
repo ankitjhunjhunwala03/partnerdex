@@ -1,8 +1,10 @@
 import express from 'express';
+import { getConfig } from '../config.js';
 import { getDb } from '../db/index.js';
 import {
   addKeywords,
   keywordDetail,
+  ownHandle,
   RankError,
   rankOverview,
   removeKeyword,
@@ -10,15 +12,21 @@ import {
   trackApp,
   untrackApp,
 } from '../ranks/store.js';
+import { rankCheckJob, startRankCheck } from '../sync/rankCheckJob.js';
 import { sendError } from './errors.js';
 
 /**
  * The keyword rank API.
  *
- * Reads and list-keeping only. Nothing here talks to the App Store: the daily
- * check belongs to the sync, so that a page load can never be the thing that
- * sends a request to a host we are a guest on. A keyword added here is checked
- * by the next sync pass, which is minutes away.
+ * Reads and list-keeping, and one button. Nothing here talks to the App Store
+ * itself: the daily check belongs to the sync, so that a page load can never be
+ * the thing that sends a request to a host we are a guest on. A keyword added
+ * here is checked by the next sync pass, which is minutes away.
+ *
+ * The button is `POST /check`: somebody asking for one app's ranks as they are
+ * right now. That is a person's decision, not a page load's, and it starts a
+ * forked job (`sync/rankCheckJob.ts`) under the same spacing and the same
+ * one-check-at-a-time rule as the daily pass.
  */
 
 function wholeNumber(value: unknown): number | undefined {
@@ -117,6 +125,39 @@ export function ranksRouter(): express.Router {
         return;
       }
       response.status(204).end();
+    } catch (error) {
+      sendError(response, error);
+    }
+  });
+
+  /** The check asked for from the dashboard: running, or how the last one went. */
+  router.get('/check', (_request, response) => {
+    response.json(rankCheckJob());
+  });
+
+  /**
+   * Check ranks now, for the keywords on one own listing's list (`handle`) or
+   * for every keyword. Answers as soon as the job has started; `GET /check`
+   * says how far it has got.
+   *
+   * Today's reading is replaced, not added to: history is one check a day, and
+   * the day's row is whichever check was made last. A keyword checked in the
+   * last few minutes is left as it is.
+   */
+  router.post('/check', (request, response) => {
+    try {
+      if (getConfig().runtime.keywordRankPages === 0) {
+        throw new RankError('Rank tracking is switched off (KEYWORD_RANK_PAGES=0).', 409);
+      }
+      const body = request.body as { handle?: unknown } | undefined;
+      const handle =
+        typeof body?.handle === 'string' && body.handle ? ownHandle(body.handle, getDb()) : undefined;
+      const { accepted, job } = startRankCheck({ handle });
+      if (!accepted) {
+        response.status(409).json({ error: 'A rank check is already running.', job });
+        return;
+      }
+      response.status(202).json(job);
     } catch (error) {
       sendError(response, error);
     }

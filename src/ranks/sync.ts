@@ -31,10 +31,20 @@ import {
  *   - a failed keyword is not retried for an hour
  *   - two failures in a row end the run, and nothing is tried again for an
  *     hour: a host that has started refusing is not asked forty more times
+ *   - one check at a time, whoever started it: the daily pass and a check
+ *     somebody asked for from the dashboard run in different processes, and
+ *     two of them would be two requests a second
  */
 
 /** How long a failed check, or a run that was stopped, waits before trying again. */
 const RETRY_AFTER_MS = 60 * 60_000;
+
+/**
+ * How recent a check has to be for "check now" to leave it standing. Search
+ * results do not reorder minute to minute, so a keyword read this recently is
+ * not read again.
+ */
+export const RECHECK_FRESH_MS = 10 * 60_000;
 
 /** Failures in a row that end a run. */
 const MAX_CONSECUTIVE_FAILURES = 2;
@@ -42,13 +52,35 @@ const MAX_CONSECUTIVE_FAILURES = 2;
 /** `sync_state` key holding when a stopped run may next try. */
 const BACKOFF_KEY = 'ranks:backoff';
 
+/**
+ * `sync_state` key a check holds while it is searching, as the time its claim
+ * lapses.
+ *
+ * A lease, not a lock: it is renewed before every keyword and simply runs out
+ * if the process holding it dies, so nothing has to notice a crash and clean up
+ * after it. Long enough to cover one keyword at its slowest — every page of it
+ * retried — and short enough that a killed check holds nobody up for long.
+ */
+const CLAIM_KEY = 'ranks:checking';
+const CLAIM_MS = 5 * 60_000;
+
 /** `sync_state` key holding the last day traffic was read for keywords. */
 const AUTO_FOLLOW_KEY = 'ranks:autofollow';
 
 export interface RankSyncOptions {
   /** Check every keyword again, whatever today already holds. */
   force?: boolean;
+  /** Only the keywords on this own listing's list. */
+  handle?: string;
+  /**
+   * With `force`, leave alone a keyword checked more recently than this. What
+   * makes a second press of "check now" cost nothing: the answer to a search
+   * made minutes ago is the one already held.
+   */
+  freshMs?: number;
   onProgress?: (message: string) => void;
+  /** Called as each keyword finishes, with how far through the run that is. */
+  onKeyword?: (progress: { done: number; total: number; keyword: string }) => void;
   /** Test seam: where a page of results comes from. */
   fetchPage?: (keyword: string, page: number) => Promise<string>;
   /** Test seam: the clock. */
@@ -213,7 +245,7 @@ export async function syncKeywordRanks(
     onProgress(`  rank: could not extend the keyword lists — ${String(cause)}`);
   }
 
-  const keywords = listKeywords(db);
+  const keywords = listKeywords(db, options.handle);
   if (keywords.length === 0) return result;
 
   if (!options.force) {
@@ -225,18 +257,34 @@ export async function syncKeywordRanks(
     'SELECT complete, captured_at FROM rank_runs WHERE keyword_id = ? AND day = ?',
   );
   const due = keywords.filter((keyword) => {
-    if (options.force) return true;
     const run = existing.get(keyword.id, day) as { complete: number; captured_at: string } | undefined;
     if (!run) return true;
+    const age = started.getTime() - new Date(run.captured_at).getTime();
+    if (options.force) return run.complete === 0 || age >= (options.freshMs ?? 0);
     if (run.complete === 1) return false;
-    return started.getTime() - new Date(run.captured_at).getTime() >= RETRY_AFTER_MS;
+    return age >= RETRY_AFTER_MS;
   });
   if (due.length === 0) return result;
+
+  // Somebody else is searching. Forced or not, this run leaves them to it: a
+  // daily pass finds its keywords still due on the next one, minutes away.
+  const { syncedThrough: claimedUntil } = readSyncState(db, CLAIM_KEY);
+  if (claimedUntil && started.getTime() < new Date(claimedUntil).getTime()) {
+    result.stopped = 'Another rank check is already running, so this one left it to finish.';
+    onProgress(`  rank: ${result.stopped}`);
+    return result;
+  }
+  const claim = () =>
+    writeSyncState(db, CLAIM_KEY, {
+      syncedThrough: new Date(clock().getTime() + CLAIM_MS).toISOString(),
+    });
 
   onProgress(`Checking App Store rank for ${due.length} keyword(s)...`);
 
   let failuresInARow = 0;
+  let done = 0;
   for (const keyword of due) {
+    claim();
     const at = clock().toISOString();
     try {
       const found = await capture(keyword.keyword, pages, fetchPage);
@@ -262,7 +310,10 @@ export async function syncKeywordRanks(
         break;
       }
     }
+    done += 1;
+    options.onKeyword?.({ done, total: due.length, keyword: keyword.keyword });
   }
 
+  writeSyncState(db, CLAIM_KEY, { syncedThrough: null });
   return result;
 }

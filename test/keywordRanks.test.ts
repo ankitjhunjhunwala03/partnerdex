@@ -25,8 +25,14 @@ import {
   trackApp,
   untrackApp,
 } from '../src/ranks/store.js';
-import { syncKeywordRanks } from '../src/ranks/sync.js';
+import { RECHECK_FRESH_MS, syncKeywordRanks } from '../src/ranks/sync.js';
 import { createApp } from '../src/server/index.js';
+import {
+  awaitRankCheck,
+  rankCheckJob,
+  resetRankCheckJob,
+  setRankCheckRunner,
+} from '../src/sync/rankCheckJob.js';
 import { APP_ID, resetEnvironment } from './helpers.js';
 
 /**
@@ -556,6 +562,117 @@ describe('daily rank check', () => {
   });
 });
 
+describe('checking again on request', () => {
+  const OTHER = '222';
+
+  it("re-reads one app's keywords and replaces the day's reading", async () => {
+    setListing(APP_ID, 'our-app');
+    setListing(OTHER, 'other-app');
+    addKeywords(['bogo'], { handle: 'our-app' });
+    addKeywords(['bundle'], { handle: 'other-app' });
+    const db = getDb();
+    const morning = fetcher({
+      bogo: [fakePage(['x', 'y', 'our-app'])],
+      bundle: [fakePage(['other-app'])],
+    });
+    await syncKeywordRanks(db, { fetchPage: morning.fetchPage, now: at('2026-03-10T08:00:00Z') });
+
+    const seen: Array<[number, number, string]> = [];
+    const noon = fetcher({ bogo: [fakePage(['our-app', 'x', 'y'])] });
+    const result = await syncKeywordRanks(db, {
+      fetchPage: noon.fetchPage,
+      force: true,
+      handle: 'our-app',
+      freshMs: RECHECK_FRESH_MS,
+      now: at('2026-03-10T12:00:00Z'),
+      onKeyword: ({ done, total, keyword }) => seen.push([done, total, keyword]),
+    });
+
+    // The other app's keyword was not searched, though it is just as old.
+    assert.deepEqual(noon.calls, ['bogo#1']);
+    assert.equal(result.checked, 1);
+    assert.deepEqual(seen, [[1, 1, 'bogo']]);
+
+    // Still one check for the day, and it is the later one.
+    const [keyword] = rankOverview({ now: new Date('2026-03-10T13:00:00Z') }).keywords;
+    assert.deepEqual(keyword!.days, ['2026-03-10']);
+    assert.deepEqual(keyword!.ranks['our-app'], [1]);
+    assert.equal(keyword!.lastRun!.capturedAt, '2026-03-10T12:00:00.000Z');
+  });
+
+  it('leaves alone what was read minutes ago, and still reads what never was', async () => {
+    setListing(APP_ID, 'our-app');
+    addKeywords(['bogo']);
+    const db = getDb();
+    const pages = { bogo: [fakePage(['our-app'])], fresh: [fakePage(['our-app'])] };
+    await syncKeywordRanks(db, { fetchPage: fetcher(pages).fetchPage, now: at('2026-03-10T08:00:00Z') });
+
+    addKeywords(['fresh']);
+    const again = fetcher(pages);
+    const result = await syncKeywordRanks(db, {
+      fetchPage: again.fetchPage,
+      force: true,
+      freshMs: RECHECK_FRESH_MS,
+      now: at('2026-03-10T08:05:00Z'),
+    });
+    assert.deepEqual(again.calls, ['fresh#1']);
+    assert.equal(result.checked, 1);
+
+    const later = fetcher(pages);
+    await syncKeywordRanks(db, {
+      fetchPage: later.fetchPage,
+      force: true,
+      freshMs: RECHECK_FRESH_MS,
+      now: at('2026-03-10T08:11:00Z'),
+    });
+    // Ten minutes on from the first read, not yet from the second.
+    assert.deepEqual(later.calls, ['bogo#1']);
+  });
+
+  it('never searches while another check is searching', async () => {
+    setListing(APP_ID, 'our-app');
+    addKeywords(['bogo', 'gift']);
+    const db = getDb();
+    const page = fakePage(['our-app']);
+
+    // A check that starts a second one part-way through its own run.
+    const inner = fetcher({ bogo: [page], gift: [page] });
+    let overlapped: Awaited<ReturnType<typeof syncKeywordRanks>> | null = null;
+    const outer = fetcher({ bogo: [page], gift: [page] });
+    const result = await syncKeywordRanks(db, {
+      now: at('2026-03-10T08:00:00Z'),
+      fetchPage: async (keyword, number) => {
+        overlapped ??= await syncKeywordRanks(db, {
+          fetchPage: inner.fetchPage,
+          force: true,
+          now: at('2026-03-10T08:00:30Z'),
+        });
+        return outer.fetchPage(keyword, number);
+      },
+    });
+
+    assert.equal(result.checked, 2);
+    assert.deepEqual(inner.calls, []);
+    assert.match(overlapped!.stopped ?? '', /already running/);
+
+    // Finished, so the next one is free to go; and a check that died holding
+    // its claim stops nobody once the claim has run out.
+    const after = fetcher({ bogo: [page], gift: [page] });
+    await syncKeywordRanks(db, { fetchPage: after.fetchPage, force: true, now: at('2026-03-10T08:01:00Z') });
+    assert.equal(after.calls.length, 2);
+
+    db.prepare("UPDATE sync_state SET synced_through = ? WHERE key = 'ranks:checking'").run(
+      '2026-03-10T09:05:00.000Z',
+    );
+    const blocked = fetcher({ bogo: [page], gift: [page] });
+    await syncKeywordRanks(db, { fetchPage: blocked.fetchPage, force: true, now: at('2026-03-10T09:04:00Z') });
+    assert.deepEqual(blocked.calls, []);
+    const lapsed = fetcher({ bogo: [page], gift: [page] });
+    await syncKeywordRanks(db, { fetchPage: lapsed.fetchPage, force: true, now: at('2026-03-10T09:06:00Z') });
+    assert.equal(lapsed.calls.length, 2);
+  });
+});
+
 describe('rank history', () => {
   it('separates "outside the results" from "not checked", and compares against real checks', async () => {
     setListing(APP_ID, 'our-app');
@@ -733,6 +850,70 @@ describe('rank API', () => {
       assert.equal((await send('DELETE', '/apps/rival')).status, 404);
     } finally {
       server.close();
+    }
+  });
+
+  it('starts a check as a job, one at a time, and says how it went', async () => {
+    resetRankCheckJob();
+    setListing(APP_ID, 'our-app');
+    const server = createApp().listen(0);
+    try {
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ranks`;
+      const start = (body: unknown) =>
+        fetch(`${base}/check`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      const job = async () => (await (await fetch(`${base}/check`)).json()) as ReturnType<typeof rankCheckJob>;
+
+      const asked: Array<string | null> = [];
+      let finish = (): void => {};
+      setRankCheckRunner((handle, onProgress) => {
+        asked.push(handle);
+        onProgress({ done: 3, total: 9, keyword: 'bogo' });
+        return new Promise((resolve) => {
+          finish = () => resolve({ checked: 9, failed: 0, positions: 800, followed: 0, stopped: null });
+        });
+      });
+
+      assert.equal((await job()).running, false);
+      // Somebody else's listing is not a list to check.
+      assert.equal((await start({ handle: 'nobody' })).status, 404);
+
+      const started = await start({ handle: 'https://apps.shopify.com/our-app' });
+      assert.equal(started.status, 202, 'a started check is accepted, not awaited');
+      assert.deepEqual(asked, ['our-app']);
+      const running = await job();
+      assert.deepEqual([running.running, running.handle, running.done, running.total], [true, 'our-app', 3, 9]);
+
+      // A second press, or a second person, joins the one running.
+      const second = await start({});
+      assert.equal(second.status, 409);
+      assert.equal(((await second.json()) as { job: { running: boolean } }).job.running, true);
+      assert.equal(asked.length, 1);
+
+      finish();
+      await awaitRankCheck();
+      const finished = await job();
+      assert.equal(finished.running, false);
+      assert.equal(finished.result?.checked, 9);
+      assert.equal(finished.error, null);
+
+      // A run that dies is reported, and does not hold the next one up.
+      setRankCheckRunner(() => Promise.reject(new Error('worker exited')));
+      assert.equal((await start({})).status, 202);
+      await awaitRankCheck();
+      assert.equal((await job()).error, 'worker exited');
+      assert.deepEqual(asked, ['our-app']);
+
+      // Switched off means no searches, asked for or not.
+      resetEnvironment({ KEYWORD_RANK_PAGES: '0' });
+      setListing(APP_ID, 'our-app');
+      assert.equal((await start({})).status, 409);
+    } finally {
+      server.close();
+      resetRankCheckJob();
     }
   });
 });

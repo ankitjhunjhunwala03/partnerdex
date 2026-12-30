@@ -2,13 +2,16 @@ import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useState } f
 import {
   addRankKeywords,
   fetchKeywordDetail,
+  fetchRankCheck,
   fetchRanks,
   fetchRankTraffic,
   followRankApp,
   removeRankKeyword,
+  startRankCheck,
   unfollowRankApp,
   type KeywordDetail,
   type KeywordRanks as KeywordRow,
+  type RankCheckJob,
   type RankedApp,
   type RankOverview,
   type SearchTraffic,
@@ -854,6 +857,27 @@ function AddKeywords({
 
 /* ----------------------------------------------------------------- page */
 
+/** How a finished "check now" went, in a line, and whether that is good news. */
+function checkOutcome(job: RankCheckJob): { text: string; bad: boolean } {
+  if (job.error) return { text: `The check did not finish: ${job.error}`, bad: true };
+  const result = job.result;
+  if (!result) return { text: 'The check ended without a result.', bad: true };
+  if (result.checked === 0 && result.failed === 0) {
+    return result.stopped
+      ? { text: result.stopped, bad: true }
+      : {
+          text: 'Every keyword here was checked moments ago, so nothing was searched again.',
+          bad: false,
+        };
+  }
+  const parts = [`Searched ${result.checked} keyword${result.checked === 1 ? '' : 's'} again just now`];
+  if (result.failed > 0) parts.push(`${result.failed} failed`);
+  return {
+    text: `${parts.join(' · ')}.${result.stopped ? ` ${result.stopped}` : ''}`,
+    bad: result.failed > 0 || Boolean(result.stopped),
+  };
+}
+
 export function KeywordRanks() {
   const [overview, setOverview] = useState<RankOverview | null>(null);
   const [traffic, setTraffic] = useState<SearchTraffic | null>(null);
@@ -867,6 +891,11 @@ export function KeywordRanks() {
   const [open, setOpen] = useState<number | null>(null);
   // Bumped when the keyword list changes, which changes what traffic suggests.
   const [edits, setEdits] = useState(0);
+  // The check started by the button: its progress, and whether this page has
+  // watched one run — a check somebody finished yesterday is not news here.
+  const [check, setCheck] = useState<RankCheckJob | null>(null);
+  const [watching, setWatching] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     fetchRanks()
@@ -881,7 +910,33 @@ export function KeywordRanks() {
     setEdits((count) => count + 1);
   }, [load]);
 
-  useEffect(load, [load]);
+  // One may already be running: started in another tab, or before a reload.
+  useEffect(() => {
+    fetchRankCheck()
+      .then((job) => {
+        setCheck(job);
+        if (job.running) setWatching(true);
+      })
+      .catch(() => {});
+  }, []);
+
+  const checking = check?.running ?? false;
+  useEffect(() => {
+    if (!checking) return undefined;
+    const timer = window.setInterval(() => {
+      fetchRankCheck()
+        .then(setCheck)
+        .catch(() => {});
+    }, 3_000);
+    return () => window.clearInterval(timer);
+  }, [checking]);
+
+  /*
+   * The grid is read on arrival, again every few keywords while a check runs so
+   * the ranks fill in as they land, and once more when it ends.
+   */
+  const checkStep = checking ? Math.floor((check?.done ?? 0) / 5) : -1;
+  useEffect(load, [load, checkStep]);
 
   const followed = overview?.apps ?? [];
   const own = followed.filter((app) => app.own);
@@ -999,6 +1054,24 @@ export function KeywordRanks() {
     .pop();
   const failing = listed.filter((keyword) => keyword.lastRun && !keyword.lastRun.complete).length;
 
+  const checkNow = async () => {
+    setCheckError(null);
+    setWatching(true);
+    try {
+      setCheck(await startRankCheck(chosen?.handle));
+    } catch (cause) {
+      setCheckError((cause as Error).message);
+      // Refused because one is already running: follow that one instead.
+      fetchRankCheck()
+        .then((job) => {
+          setCheck(job);
+          if (job.running) setCheckError(null);
+        })
+        .catch(() => {});
+    }
+  };
+  const outcome = watching && check && !check.running && check.finishedAt ? checkOutcome(check) : null;
+
   const saveCsv = () => {
     const header = ['Keyword', ...(showVisits ? [`Visits (${traffic?.days} days)`] : [])];
     for (const app of apps) {
@@ -1071,8 +1144,9 @@ export function KeywordRanks() {
               Rank by keyword
               <InfoTip label="Rank by keyword">
                 Each followed app’s position in App Store search for each keyword, ads left out,
-                read once a day from the first {overview.depth} results as a signed-out visitor
-                sees them. The arrow is the change against the comparison chosen here, and the
+                read once a day — and again whenever you press Check ranks now, which replaces
+                the day’s reading — from the first {overview.depth} results as a signed-out
+                visitor sees them. The arrow is the change against the comparison chosen here, and the
                 line is the last 30 checks with first place at the top. “&gt;{overview.depth}”
                 means checked and not in those results; “…” means not checked yet.
               </InfoTip>
@@ -1136,11 +1210,41 @@ export function KeywordRanks() {
               </select>
             </div>
             <div className="segment-actions">
+              {overview.depth > 0 && listed.length > 0 ? (
+                <button
+                  type="button"
+                  className="quiet-button"
+                  disabled={checking}
+                  onClick={checkNow}
+                  title={
+                    `Search the App Store again now for ${
+                      chosen && own.length > 1 ? `${chosen.name}’s` : 'these'
+                    } ${listed.length} keyword${listed.length === 1 ? '' : 's'}. ` +
+                    'Replaces today’s reading; takes a few seconds a keyword.'
+                  }
+                >
+                  {!checking
+                    ? 'Check ranks now'
+                    : check && check.total > 0
+                      ? `Checking… ${check.done} of ${check.total}`
+                      : 'Checking…'}
+                </button>
+              ) : null}
               <button type="button" className="quiet-button" disabled={rows.length === 0} onClick={saveCsv}>
                 Download CSV
               </button>
             </div>
           </div>
+
+          {checkError && !checking ? (
+            <p className="channel-status bad" role="status">
+              {checkError}
+            </p>
+          ) : outcome ? (
+            <p className={outcome.bad ? 'channel-status bad' : 'channel-status good'} role="status">
+              {outcome.text}
+            </p>
+          ) : null}
 
           {apps.length === 0 ? (
             <p className="acquisition-empty">

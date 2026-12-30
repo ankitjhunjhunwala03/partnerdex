@@ -644,6 +644,25 @@ export const followRankApp = (url: string): Promise<RankedApp> =>
 export const unfollowRankApp = (handle: string): Promise<void> =>
   sendJson('DELETE', `/api/ranks/apps/${encodeURIComponent(handle)}`);
 
+/** A rank check started from the dashboard: running, or how the last one went. */
+export interface RankCheckJob {
+  running: boolean;
+  /** The own listing whose list is being checked; null is every keyword. */
+  handle: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  done: number;
+  total: number;
+  result: { checked: number; failed: number; positions: number; stopped: string | null } | null;
+  error: string | null;
+}
+
+export const fetchRankCheck = (): Promise<RankCheckJob> => getJson<RankCheckJob>('/api/ranks/check');
+
+/** Search again now, for one own listing's keywords or for all of them. */
+export const startRankCheck = (handle?: string): Promise<RankCheckJob> =>
+  sendJson('POST', '/api/ranks/check', { handle });
+
 /* -------------------------------------------------------- plan intervals */
 
 export type PlanInterval = 'monthly' | 'annual';
